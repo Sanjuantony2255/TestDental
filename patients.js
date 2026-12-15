@@ -703,12 +703,13 @@ document.addEventListener('DOMContentLoaded', () => {
                             Math.abs(C.parseNum(inv.totalAmount) - vTot) < 1.0
                         );
                     }
+                    const paySrc = C.hasPayInfo(matchInv) ? matchInv : v;
                     openDirectInvoiceModal({
                         ...v,
                         ...(matchInv || {}),
                         totalAmount: C.parseNum(matchInv && matchInv.totalAmount) || C.parseNum(v.totalAmount),
-                        advancePayment: C.parseNum(matchInv && matchInv.advancePayment) || C.parseNum(v.advancePayment),
-                        balanceRemaining: C.parseNum(matchInv && matchInv.balanceRemaining) || C.parseNum(v.balanceRemaining)
+                        advancePayment: C.parseNum(paySrc.advancePayment),
+                        balanceRemaining: C.parseNum(paySrc.balanceRemaining)
                     }, patient);
                 });
             });

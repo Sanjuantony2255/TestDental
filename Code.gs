@@ -186,6 +186,58 @@ function sendAppointmentNotificationEmail(apt, isReschedule) {
   }
 }
 
+/**
+ * The website and app also carry advance/balance inside Payment Mode, e.g. "Cash (Advance: 500.00, Balance: 1500.00)",
+ * so the amounts survive on deployments that predate the Advance/Balance columns. Here they are moved to real columns.
+ */
+var PAYMENT_TAG_RE = /\s*\(Advance:\s*([\d.]+),\s*Balance:\s*([\d.]+)\)\s*$/i;
+
+function applyPaymentTag(data) {
+  if (!data || !data.paymentMode) return data;
+  var raw = data.paymentMode.toString();
+  var m = raw.match(PAYMENT_TAG_RE);
+  if (!m) return data;
+  data.paymentMode = raw.replace(PAYMENT_TAG_RE, '').trim() || 'Cash';
+  if (parseMoneyVal(data.advancePayment) <= 0 && parseMoneyVal(data.balanceRemaining) <= 0) {
+    data.advancePayment = m[1];
+    data.balanceRemaining = m[2];
+  }
+  return data;
+}
+
+/** Moves tagged Payment Mode values already in a sheet into its Advance Payment / Balance Remaining columns. */
+function migratePaymentTags(sheet) {
+  var rows = sheet.getDataRange().getValues();
+  if (!rows || rows.length <= 1) return 0;
+  var headersLower = rows[0].map(function(h) { return (h || '').toString().toLowerCase().trim(); });
+  var colMode = getHeaderColumnIndex(headersLower, ['payment mode'], [], -1);
+  var colAdv = getHeaderColumnIndex(headersLower, ['advance payment', 'advance paid', 'advance'], [], -1);
+  var colBal = getHeaderColumnIndex(headersLower, ['balance remaining', 'balance due', 'balance'], [], -1);
+  if (colMode === -1 || colAdv === -1 || colBal === -1) return 0;
+  var moved = 0;
+  for (var r = 1; r < rows.length; r++) {
+    if (!PAYMENT_TAG_RE.test((rows[r][colMode] || '').toString())) continue;
+    var rec = applyPaymentTag({
+      paymentMode: rows[r][colMode],
+      advancePayment: rows[r][colAdv],
+      balanceRemaining: rows[r][colBal]
+    });
+    sheet.getRange(r + 1, colMode + 1).setValue(rec.paymentMode);
+    sheet.getRange(r + 1, colAdv + 1).setValue(parseMoneyVal(rec.advancePayment).toFixed(2));
+    sheet.getRange(r + 1, colBal + 1).setValue(parseMoneyVal(rec.balanceRemaining).toFixed(2));
+    moved++;
+  }
+  return moved;
+}
+
+/** Run once from the Apps Script editor after pasting this file: adds the new columns and moves tagged amounts. */
+function setupAdvanceBalanceColumns() {
+  var ss = getSpreadsheet();
+  var visitsMoved = migratePaymentTags(getVisitsSheet(ss));
+  var invoicesMoved = migratePaymentTags(getInvoicesSheet(ss));
+  Logger.log('Advance/Balance columns ready. Rows updated: ' + (visitsMoved + invoicesMoved));
+}
+
 function parseMoneyVal(val) {
   if (val === null || val === undefined || val === '') return 0;
   if (typeof val === 'number') return isFinite(val) ? val : 0;
@@ -320,6 +372,9 @@ function getVisitsSheet(ss) {
       for (var m = 0; m < missingHeaders.length; m++) {
         var newCol = lastCol + 1 + m;
         sheet.getRange(1, newCol).setValue(missingHeaders[m]).setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      }
+      if (missingHeaders.indexOf('Advance Payment') !== -1 || missingHeaders.indexOf('Balance Remaining') !== -1) {
+        migratePaymentTags(sheet);
       }
     }
   }
@@ -537,6 +592,13 @@ function appendVisitRowMapped(sheet, data, headers) {
   sheet.appendRow(row);
 }
 
+/** Old website versions reused invoice numbers across patients, so a number match alone is not enough. */
+function isDifferentPatientName(a, b) {
+  var norm = function(v) { return formatCellValue(v).toLowerCase().replace(/\s+/g, ' ').trim(); };
+  var x = norm(a), y = norm(b);
+  return Boolean(x && y && x !== y);
+}
+
 function upsertInvoiceRowMapped(sheet, data, driveUrl) {
   var invNo = (data.invoiceNo || '').toString().trim().toLowerCase().replace(/^inv-/, '');
   if (invNo && invNo !== 'sheet' && invNo !== 'inv-sheet' && sheet.getLastRow() > 1) {
@@ -546,7 +608,9 @@ function upsertInvoiceRowMapped(sheet, data, driveUrl) {
       headersLower.push((rows[0][hc] || '').toString().toLowerCase().trim());
     }
     var colInvNo = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice number', 'invoice', 'bill'], [], 0);
+    var colRowName = getHeaderColumnIndex(headersLower, ['patient name', 'full name', 'patient', 'name'], ['doctor'], -1);
     for (var r = rows.length - 1; r >= 1; r--) {
+      if (colRowName >= 0 && isDifferentPatientName(rows[r][colRowName], data.fullName || data.name || data.patientName)) continue;
       var rInv = formatCellValue(rows[r][colInvNo]).toLowerCase().replace(/^inv-/, '');
       if (rInv && rInv === invNo) {
         var customStr = Array.isArray(data.customCharges) ? JSON.stringify(data.customCharges) : (data.customCharges ? data.customCharges.toString() : '');
@@ -681,6 +745,7 @@ function getInvoicesSheet(ss) {
         lastCol++;
         sheet.getRange(1, lastCol).setValue(req.name).setFontWeight('bold').setBackground('#1e3a8a').setFontColor('#ffffff');
         existingHeaders.push(req.name.toLowerCase());
+        if (req.name === 'Balance Remaining') migratePaymentTags(sheet);
       }
     }
   }
@@ -740,6 +805,8 @@ function doPost(e) {
         }
       }
     }
+
+    applyPaymentTag(data);
 
     var action = (e && e.parameter && e.parameter.action) || data.action || '';
 
@@ -1213,7 +1280,7 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
         foundRowIdx = r + 1;
         break;
       }
-      if (isValidTargetInv && rInv && rInv === targetInvNo) {
+      if (isValidTargetInv && rInv && rInv === targetInvNo && !(colName >= 0 && isDifferentPatientName(rows[r][colName], targetName))) {
         foundRowIdx = r + 1;
         break;
       }
@@ -1235,6 +1302,9 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
         var rAppt = colApptDate >= 0 ? normalizeDate(formatCellValue(rows[r2][colApptDate])) : '';
         var rRowInv = colInv >= 0 ? formatCellValue(rows[r2][colInv]).trim() : '';
         var rRowTot = colTotalRow >= 0 ? (parseFloat(rows[r2][colTotalRow]) || 0) : 0;
+        // A row already billed under another invoice belongs to a different visit: never overwrite its amounts.
+        var rRowInvKey = rRowInv.toLowerCase().replace(/^inv-/, '');
+        if (patchFields.invoiceNo && isValidTargetInv && rRowTot > 0 && rRowInvKey && rRowInvKey !== 'sheet' && rRowInvKey !== targetInvNo) continue;
 
         var opMatch = targetOp.length >= 2 && rOp.length >= 2 && targetOp === rOp;
         var phMatch = (targetPhone10.length >= 10 && rPh10.length >= 10 && targetPhone10 === rPh10) ||
@@ -1660,7 +1730,7 @@ function handleGenerateInvoice(ss, data) {
   upsertInvoiceRowMapped(invoicesSheet, invoiceData, driveResult.fileUrl || '');
 
   try {
-    updateVisitRowInSheets(
+    var visitUpdated = updateVisitRowInSheets(
       ss,
       {
         visitId: data.visitId || '',
@@ -1688,6 +1758,17 @@ function handleGenerateInvoice(ss, data) {
         driveFileUrl: driveResult.fileUrl || ''
       }
     );
+    if (!visitUpdated && total > 0) {
+      var newVisit = {};
+      for (var invField in invoiceData) newVisit[invField] = invoiceData[invField];
+      newVisit.visitId = (data.visitId || ('VIS-' + datePrefix + '-' + Math.floor(1000 + Math.random() * 9000))).toString().trim();
+      newVisit.visitStatus = 'Invoice Generated';
+      newVisit.diseaseHistory = invoiceData.treatment;
+      newVisit.appointmentDate = invoiceData.date;
+      newVisit.lastVisitDate = invoiceData.date;
+      newVisit.driveFileUrl = driveResult.fileUrl || '';
+      appendVisitRowMapped(getVisitsSheet(ss), newVisit, []);
+    }
   } catch (visitSyncErr) {
     Logger.log("Visit sync notice in generateInvoice: " + visitSyncErr.toString());
   }
@@ -3864,6 +3945,12 @@ function handleGetAccounts(ss, params) {
  */
 function handleForceDeleteAll(ss, data) {
   var ADMIN_PASSWORD = "118022";
+  // This file is public on GitHub, so the password above is not secret. Set a private one in Apps Script under
+  // Project Settings > Script Properties > DELETE_PASSWORD; once set, only that password can delete data.
+  try {
+    var privatePwd = PropertiesService.getScriptProperties().getProperty('DELETE_PASSWORD');
+    if (privatePwd && privatePwd.trim()) ADMIN_PASSWORD = privatePwd.trim();
+  } catch (propErr) {}
   var suppliedPwd = (data && (data.password || data.adminPassword || '')).toString().trim();
   if (suppliedPwd !== ADMIN_PASSWORD) {
     return createJsonResponse({

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,6 +10,18 @@ import '../models/inventory_item.dart';
 import 'api_service.dart';
 
 class StorageService extends ChangeNotifier {
+  /// A random invoice number that no known invoice uses.
+  String newInvoiceId() {
+    final prefix = 'INV-${DateFormat('yyyyMMdd').format(DateTime.now())}-';
+    final used = _invoices.map((i) => i.id.trim().toUpperCase()).toSet();
+    String id;
+    int tries = 0;
+    do {
+      id = '$prefix${1000 + Random().nextInt(9000)}';
+    } while (used.contains(id) && ++tries < 200);
+    return id;
+  }
+
   static final StorageService _instance = StorageService._internal();
   factory StorageService() => _instance;
   StorageService._internal();
@@ -41,22 +54,6 @@ class StorageService extends ChangeNotifier {
     notifyListeners();
   }
 
-  static bool isDummyPatient(String name, String phone, String id) {
-    final n = name.trim().toLowerCase();
-    final p = phone.trim();
-    return n == 'test patient' || p == '133564456156' || id == 'PAT-133564456156';
-  }
-
-  static bool isDummyAppointment(String id, String name, String phone) {
-    final n = name.trim().toLowerCase();
-    return n == 'test patient' || id.contains('DUMMY');
-  }
-
-  static bool isDummyInvoice(String id, String name) {
-    final n = name.trim().toLowerCase();
-    return n == 'test patient' || id.contains('DUMMY');
-  }
-
   Future<void> initialize() async {
     if (_initialized) return;
 
@@ -78,7 +75,7 @@ class StorageService extends ChangeNotifier {
         _patients.clear();
         for (final e in list) {
           final p = Patient.fromJson(e);
-          if (!isDummyPatient(p.name, p.phone, p.id)) {
+          if (!ApiService.isDummyPatient(p.name, p.phone, p.id)) {
             _patients.add(p);
           }
         }
@@ -91,7 +88,7 @@ class StorageService extends ChangeNotifier {
         _appointments.clear();
         for (final e in list) {
           final a = Appointment.fromJson(e);
-          if (!isDummyAppointment(a.id, a.patientName, a.phone)) {
+          if (!ApiService.isDummyAppointment(a.id, a.patientName, a.phone)) {
             _appointments.add(a);
           }
         }
@@ -104,7 +101,7 @@ class StorageService extends ChangeNotifier {
         _invoices.clear();
         for (final e in list) {
           final i = Invoice.fromJson(e);
-          if (!isDummyInvoice(i.id, i.patientName)) {
+          if (!ApiService.isDummyInvoice(i.id, i.patientName, i.phone)) {
             _invoices.add(i);
           }
         }
@@ -121,9 +118,9 @@ class StorageService extends ChangeNotifier {
       }
 
       // Sanitize any previously cached dummy entries from local disk
-      _patients.removeWhere((p) => isDummyPatient(p.name, p.phone, p.id));
-      _appointments.removeWhere((a) => isDummyAppointment(a.id, a.patientName, a.phone));
-      _invoices.removeWhere((i) => isDummyInvoice(i.id, i.patientName));
+      _patients.removeWhere((p) => ApiService.isDummyPatient(p.name, p.phone, p.id));
+      _appointments.removeWhere((a) => ApiService.isDummyAppointment(a.id, a.patientName, a.phone));
+      _invoices.removeWhere((i) => ApiService.isDummyInvoice(i.id, i.patientName, i.phone));
       await _applyPendingIntakeVisits(_patients);
       await _applySavedVisitStatusOverrides(_patients);
       await _applySavedAppointmentDateOverrides(_patients);
@@ -1329,9 +1326,9 @@ class StorageService extends ChangeNotifier {
       } catch (_) {}
 
       // Purge any dummy data
-      _patients.removeWhere((p) => isDummyPatient(p.name, p.phone, p.id));
-      _appointments.removeWhere((a) => isDummyAppointment(a.id, a.patientName, a.phone));
-      _invoices.removeWhere((i) => isDummyInvoice(i.id, i.patientName));
+      _patients.removeWhere((p) => ApiService.isDummyPatient(p.name, p.phone, p.id));
+      _appointments.removeWhere((a) => ApiService.isDummyAppointment(a.id, a.patientName, a.phone));
+      _invoices.removeWhere((i) => ApiService.isDummyInvoice(i.id, i.patientName, i.phone));
 
       // Helper function to clean invoice ID for reliable matching
       String cleanInvId(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'^inv-'), '');
@@ -1407,7 +1404,11 @@ class StorageService extends ChangeNotifier {
       if (invoicesCloudOk) {
         for (final pi in pendingInvoices) {
           final pClean = cleanInvId(pi.id);
-          if (!mergedInvoices.any((ci) => pClean.isNotEmpty && cleanInvId(ci.id) == pClean)) {
+          if (pi.totalAmount <= 0) continue;
+          final cloudIdx = pClean.isEmpty ? -1 : mergedInvoices.indexWhere((ci) => cleanInvId(ci.id) == pClean);
+          if (cloudIdx >= 0) {
+            mergedInvoices[cloudIdx] = pi;
+          } else {
             mergedInvoices.insert(0, pi);
           }
         }
@@ -1602,10 +1603,11 @@ class StorageService extends ChangeNotifier {
           final vId = cleanInvId(v.invoiceId);
           final idMatch = cId.isNotEmpty && cId != 'sheet' && cId != 'inv-sheet' && vId == cId;
           final dateAmtMatch = invYmd.isNotEmpty && ApiService.normalizeYmd(v.date) == invYmd && (v.amount - inv.totalAmount).abs() < 1.0;
-          if ((idMatch || dateAmtMatch) && (v.advancePayment <= 0 && v.balanceRemaining <= 0)) {
+          if (idMatch || (dateAmtMatch && v.advancePayment <= 0 && v.balanceRemaining <= 0)) {
             visits[vi] = v.copyWith(
-              advancePayment: inv.advancePayment > 0 ? inv.advancePayment : v.advancePayment,
-              balanceRemaining: inv.balanceRemaining > 0 ? inv.balanceRemaining : v.balanceRemaining,
+              advancePayment: inv.advancePayment,
+              balanceRemaining: inv.balanceRemaining,
+              paymentMode: inv.paymentMode,
             );
             changed = true;
           }

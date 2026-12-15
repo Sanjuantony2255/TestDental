@@ -7,9 +7,9 @@
 
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyC1zFwfNFa8w-wLJGdEE9ladkNL2rZk-gIfx68CX76upxyQrI1Lar8Tb6BGEvLX4q0/exec';
     const SPREADSHEET_ID = '1MuzymftW2wzDV5C-ljLKXHo_NyqK6Xxp-PlI7pqbhls';
-    const PATIENTS_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=Patients`;
-    const APPOINTMENTS_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=Appointments`;
-    const INVOICES_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=Invoices`;
+    const PATIENTS_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=Patients`;
+    const APPOINTMENTS_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=Appointments`;
+    const INVOICES_CSV_URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=Invoices`;
 
     const STORAGE_KEYS = {
         patients: 'dental_cached_patients',
@@ -132,6 +132,63 @@
         return Math.round((n + Number.EPSILON) * 100) / 100;
     }
 
+    // --- Payment tag ---
+    // Older Apps Script deployments have no "Advance Payment" / "Balance Remaining" columns and silently drop
+    // those fields, but they do store Payment Mode. Every invoice upload therefore also carries the two amounts
+    // inside Payment Mode, e.g. "Cash (Advance: 500.00, Balance: 1500.00)", and every read strips it back out.
+    const PAYMENT_TAG_RE = /\s*\(Advance:\s*([\d.]+),\s*Balance:\s*([\d.]+)\)\s*$/i;
+
+    function splitPaymentTag(mode) {
+        const raw = String(mode || '').trim();
+        const m = raw.match(PAYMENT_TAG_RE);
+        if (!m) return { mode: raw, tagged: false, advance: 0, balance: 0 };
+        return {
+            mode: raw.replace(PAYMENT_TAG_RE, '').trim() || 'Cash',
+            tagged: true,
+            advance: roundMoney(m[1]),
+            balance: roundMoney(m[2])
+        };
+    }
+
+    function addPaymentTag(mode, advance, balance) {
+        const base = splitPaymentTag(mode).mode || 'Cash';
+        const a = roundMoney(Math.max(0, parseNum(advance)));
+        const b = roundMoney(Math.max(0, parseNum(balance)));
+        return (a > 0 || b > 0) ? `${base} (Advance: ${a.toFixed(2)}, Balance: ${b.toFixed(2)})` : base;
+    }
+
+    function hasPayInfo(rec) {
+        return Boolean(rec && (parseNum(rec.advancePayment) > 0 || parseNum(rec.balanceRemaining) > 0 ||
+            String(rec.paymentMode || '').toLowerCase().includes('pending')));
+    }
+
+    // Recursively restores advance/balance from the payment tag on any record inside a server response.
+    function decodePaymentTags(node) {
+        if (Array.isArray(node)) {
+            node.forEach(decodePaymentTags);
+        } else if (node && typeof node === 'object') {
+            if (typeof node.paymentMode === 'string') {
+                const t = splitPaymentTag(node.paymentMode);
+                if (t.tagged) {
+                    node.paymentMode = t.mode;
+                    if (parseNum(node.advancePayment) <= 0 && parseNum(node.balanceRemaining) <= 0) {
+                        node.advancePayment = t.advance;
+                        node.balanceRemaining = t.balance;
+                    }
+                }
+            }
+            Object.keys(node).forEach(k => {
+                if (node[k] && typeof node[k] === 'object') decodePaymentTags(node[k]);
+            });
+        }
+        return node;
+    }
+
+    function toUploadPayload(payload) {
+        if (!payload || payload.paymentMode === undefined) return payload;
+        return { ...payload, paymentMode: addPaymentTag(payload.paymentMode, payload.advancePayment, payload.balanceRemaining) };
+    }
+
     function cleanDoctor(name) {
         if (!name) return '';
         const t = String(name).trim();
@@ -147,6 +204,30 @@
 
     function cleanInvKey(id) {
         return String(id || '').trim().toLowerCase().replace(/^inv-/i, '');
+    }
+
+    // Earlier versions of the Doctor page gave every invoice a number from a counter that restarted on each page
+    // load (INV-20261215-0002), so different patients share numbers. Real numbers are 1000-9999 and never start
+    // with 0. A suffix derived from the patient separates them, identically on the website and in the app.
+    function distinctInvoiceNo(invoiceNo, name, phone) {
+        const raw = String(invoiceNo || '').trim();
+        const n = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!n || !/^INV-\d{8}-0\d{3}$/i.test(raw)) return raw;
+        const seed = `${n}|${last10Digits(phone)}`;
+        let h = 0;
+        for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) % 1000003;
+        return `${raw}-${1000 + (h % 9000)}`;
+    }
+
+    function newInvoiceNo(dateYmd) {
+        const prefix = `INV-${(dateYmd || localDateYmd()).replace(/-/g, '')}-`;
+        const used = new Set(readJsonStorage(STORAGE_KEYS.invoices, []).map(i => cleanInvKey(i.invoiceNo || i.id)));
+        let no = '';
+        for (let i = 0; i < 200; i++) {
+            no = prefix + Math.floor(1000 + Math.random() * 9000);
+            if (!used.has(cleanInvKey(no))) break;
+        }
+        return no;
     }
 
     function localDateYmd(dateObj) {
@@ -268,34 +349,34 @@
         return '';
     }
 
-    function isDummyPatient(name, phone, id) {
+    // Only the exact demo records shipped with early builds are hidden. A common name or a phone number
+    // on its own must never hide a real patient.
+    const DEMO_NAMES = ['rajesh kumar', 'ramesh kumar'];
+    const DEMO_PHONES = ['9845012345', '9876543210', '9998887776'];
+    const DEMO_INVOICE_IDS = ['INV-2026-001', 'INV-20261013-3604', 'INV-20261013-3503', 'INV-20261013-2386', 'INV-20261014-9713'];
+    const DEMO_APPOINTMENT_IDS = ['APT-20261014-4821', 'APT-20261013-2755'];
+
+    function isDemoIdentity(name, phone) {
         const n = String(name || '').trim().toLowerCase();
+        return n === 'test patient' || (DEMO_NAMES.includes(n) && DEMO_PHONES.includes(last10Digits(phone)));
+    }
+
+    function isDummyPatient(name, phone, id) {
         const p = String(phone || '').trim();
-        const i = String(id || '').trim();
-        if (!n && !p) return true;
-        return n === 'test patient' || n === 'rajesh kumar' || n === 'ramesh kumar' ||
-            p === '9845012345' || p === '9876543210' || p === '9998887776' ||
-            p === '133564456156' || i === 'PAT-133564456156' || i === 'PAT-1001' || i === 'PAT-9876543210';
+        if (!String(name || '').trim() && !p) return true;
+        return isDemoIdentity(name, phone) || p === '133564456156' || String(id || '').trim() === 'PAT-133564456156';
     }
 
     function isDummyInvoice(id, name, phone) {
-        const n = String(name || '').trim().toLowerCase();
-        const p = String(phone || '').trim();
+        if (!String(name || '').trim() && !String(phone || '').trim()) return true;
         const i = String(id || '').trim();
-        if (!n && !p) return true;
-        return n === 'test patient' || n === 'rajesh kumar' || n === 'ramesh kumar' ||
-            i === 'INV-2026-001' || i === 'INV-20261013-3604' || i === 'INV-20261013-3503' ||
-            i === 'INV-20261013-2386' || i === 'INV-20261014-9713' || i.includes('DUMMY');
+        return isDemoIdentity(name, phone) || DEMO_INVOICE_IDS.includes(i) || i.includes('DUMMY');
     }
 
     function isDummyAppointment(id, name, phone) {
-        const n = String(name || '').trim().toLowerCase();
-        const p = String(phone || '').trim();
+        if (!String(name || '').trim() && !String(phone || '').trim()) return true;
         const i = String(id || '').trim();
-        if (!n && !p) return true;
-        return n === 'test patient' || n === 'rajesh kumar' || n === 'ramesh kumar' ||
-            p === '9845012345' || p === '9876543210' || p === '9998887776' ||
-            i.includes('20261024-00') || i === 'APT-20261014-4821' || i === 'APT-20261013-2755' || i.includes('DUMMY');
+        return isDemoIdentity(name, phone) || i.includes('20261024-00') || DEMO_APPOINTMENT_IDS.includes(i) || i.includes('DUMMY');
     }
 
     function parseCustomCharges(raw) {
@@ -443,8 +524,19 @@
         return 0;
     }
 
-    function normalizeInvoiceRecord(inv, fallbackPatient) {
-        if (!inv) return null;
+    function normalizeInvoiceRecord(rawInv, fallbackPatient) {
+        if (!rawInv) return null;
+        let inv = rawInv;
+        const payTag = splitPaymentTag(rawInv.paymentMode);
+        if (payTag.tagged) {
+            const hasAmounts = parseNum(rawInv.advancePayment) > 0 || parseNum(rawInv.balanceRemaining) > 0;
+            inv = {
+                ...rawInv,
+                paymentMode: payTag.mode,
+                advancePayment: hasAmounts ? rawInv.advancePayment : payTag.advance,
+                balanceRemaining: hasAmounts ? rawInv.balanceRemaining : payTag.balance
+            };
+        }
         const p = fallbackPatient || {};
         const customCharges = parseCustomCharges(inv.customCharges);
         const customSum = roundMoney(customCharges.reduce((s, c) => s + Math.max(0, parseNum(c.amount)), 0));
@@ -487,7 +579,11 @@
         const rawDate = inv.date || inv.timestamp || p.latestVisit || localDateYmd();
         const dateYmd = normalizeYmd(rawDate) || String(rawDate).split(' ')[0];
         const doc = cleanDoctor(inv.doctorConsulted || inv.doctor || p.doctorConsulted || p.doctor) || 'Dr. Jeswin Jose BDS';
-        const rawInvId = String(inv.invoiceNo || inv.id || '').trim();
+        const rawInvId = distinctInvoiceNo(
+            inv.invoiceNo || inv.id,
+            inv.fullName || inv.patientName || inv.name || p.fullName || p.name,
+            inv.phone || p.phone
+        );
         const resolvedInvId = rawInvId || (`INV-${(dateYmd || localDateYmd()).replace(/-/g, '')}-${String(_autoInvSeq++).padStart(4, '0')}`);
 
         return {
@@ -868,7 +964,23 @@
                     address: colAddress >= 0 ? safeCell(r, colAddress) : '',
                     driveFileUrl: rawDrive
                 });
-                if (inv && parseNum(inv.totalAmount) > 0) invoices.push(inv);
+                if (inv && parseNum(inv.totalAmount) > 0) {
+                    // Older backends append a second row when an invoice is edited: the last row is the current one.
+                    const k = cleanInvKey(inv.invoiceNo);
+                    const dup = isPlaceholderInvKey(k) ? -1 : invoices.findIndex(x => cleanInvKey(x.invoiceNo) === k);
+                    if (dup >= 0) {
+                        const prev = invoices[dup];
+                        invoices[dup] = {
+                            ...inv,
+                            opNumber: inv.opNumber || prev.opNumber,
+                            address: inv.address || prev.address,
+                            treatment: inv.treatment || prev.treatment,
+                            driveFileUrl: inv.driveFileUrl || prev.driveFileUrl
+                        };
+                    } else {
+                        invoices.push(inv);
+                    }
+                }
             }
             return { ok: true, items: invoices };
         } catch (_) {}
@@ -957,9 +1069,10 @@
                 if (known >= totalAmt) tCharge = 0;
                 else tCharge = roundMoney(totalAmt - known);
 
-                const invNo = colInv >= 0 ? safeCell(r, colInv) : '';
+                const invNo = colInv >= 0 ? distinctInvoiceNo(safeCell(r, colInv), name, phone) : '';
                 const driveUrl = safeCell(r, colDrive);
-                const payMode = safeCell(r, colPay) || 'Cash';
+                const payTag = splitPaymentTag(safeCell(r, colPay));
+                const payMode = payTag.mode || 'Cash';
                 const visitIdVal = colVisitId >= 0 ? safeCell(r, colVisitId) : '';
                 let visitStatusVal = colVisitStatus >= 0 ? safeCell(r, colVisitStatus) : '';
                 if (!visitStatusVal) {
@@ -970,6 +1083,15 @@
                 const chiefVal = colChief >= 0 ? safeCell(r, colChief) : '';
 
                 const apptDateVal = colApptDate >= 0 ? normalizeYmd(safeCell(r, colApptDate)) : '';
+                const visitPay = (() => {
+                    const a = colAdvance >= 0 ? roundMoney(Math.max(0, parseNum(safeCell(r, colAdvance)))) : 0;
+                    const b = colBalance >= 0 ? roundMoney(Math.max(0, parseNum(safeCell(r, colBalance)))) : 0;
+                    const advance = (a <= 0 && b <= 0 && payTag.tagged) ? payTag.advance : a;
+                    const balance = (a <= 0 && b <= 0 && payTag.tagged) ? payTag.balance : b;
+                    if (totalAmt > 0 && advance >= totalAmt) return { advance, balance: 0 };
+                    const due = advance > 0 || payMode.toLowerCase().includes('pending');
+                    return { advance, balance: (balance <= 0 && due) ? roundMoney(Math.max(0, totalAmt - advance)) : balance };
+                })();
                 const visitObj = {
                     visitId: visitIdVal,
                     visitStatus: visitStatusVal,
@@ -998,17 +1120,8 @@
                     pharmacyCharge: pCharge,
                     customCharges: customs,
                     totalAmount: totalAmt,
-                    advancePayment: (() => {
-                        const a = colAdvance >= 0 ? roundMoney(Math.max(0, parseNum(safeCell(r, colAdvance)))) : 0;
-                        return a;
-                    })(),
-                    balanceRemaining: (() => {
-                        const a = colAdvance >= 0 ? roundMoney(Math.max(0, parseNum(safeCell(r, colAdvance)))) : 0;
-                        const rawB = colBalance >= 0 ? safeCell(r, colBalance) : '';
-                        const b = rawB !== '' ? roundMoney(Math.max(0, parseNum(rawB))) : NaN;
-                        if (!isNaN(b) && (b > 0 || a >= totalAmt || a === 0)) return b;
-                        return a > 0 ? roundMoney(Math.max(0, totalAmt - a)) : 0;
-                    })(),
+                    advancePayment: visitPay.advance,
+                    balanceRemaining: visitPay.balance,
                     paymentMode: payMode,
                     invoiceNo: invNo || (visitStatusVal === 'Pending' ? '' : 'INV-SHEET'),
                     driveFileUrl: driveUrl
@@ -1164,7 +1277,8 @@
 
             const srcVisits = Array.isArray(src.visits) ? src.visits : [];
             srcVisits.forEach(v => {
-                const vInvKey = cleanInvKey(v.invoiceNo || v.invoiceId);
+                const rawVInv = distinctInvoiceNo(v.invoiceNo || v.invoiceId, target.fullName, target.phone);
+                const vInvKey = cleanInvKey(rawVInv);
                 const vTot = parseNum(v.totalAmount || v.amount);
                 const vDate = normalizeYmd(v.date || v.timestamp) || String(v.date || v.timestamp || '').split(' ')[0];
                 const vIdStr = String(v.visitId || '').trim();
@@ -1176,7 +1290,6 @@
                     return (!vIdStr || !ev.visitId) && vDate && evDate && vDate === evDate && Math.abs(parseNum(ev.totalAmount) - vTot) < 0.5;
                 });
 
-                const rawVInv = v.invoiceNo || v.invoiceId || '';
                 const vTreatText = String(v.treatment || '').trim();
                 const vHasValidInv = Boolean(rawVInv && !isPlaceholderInvKey(cleanInvKey(rawVInv)));
                 const vStatusResolved = String(
@@ -1243,6 +1356,13 @@
                     if (!existingV.driveFileUrl && cleanVisit.driveFileUrl) existingV.driveFileUrl = cleanVisit.driveFileUrl;
                     if (!existingV.opNumber && cleanVisit.opNumber) existingV.opNumber = cleanVisit.opNumber;
                     if (!existingV.appointmentDate && cleanVisit.appointmentDate) existingV.appointmentDate = cleanVisit.appointmentDate;
+                if (cleanVisit.totalAmount > 0 && !isPlaceholderInvKey(vInvKey) && cleanInvKey(existingV.invoiceNo) === vInvKey) {
+                    // Same invoice listed again further down the sheet: it is the later edit, so its amounts win.
+                    existingV.totalAmount = cleanVisit.totalAmount;
+                    existingV.advancePayment = cleanVisit.advancePayment;
+                    existingV.balanceRemaining = cleanVisit.balanceRemaining;
+                    existingV.paymentMode = cleanVisit.paymentMode;
+                }
                 if (cleanVisit.totalAmount > 0 && !existingV.totalAmount) existingV.totalAmount = cleanVisit.totalAmount;
                 if (cleanVisit.advancePayment > 0 && !existingV.advancePayment) existingV.advancePayment = cleanVisit.advancePayment;
                 if (cleanVisit.balanceRemaining > 0 && !existingV.balanceRemaining && !(existingV.totalAmount > 0 && existingV.advancePayment >= existingV.totalAmount)) {
@@ -1373,20 +1493,17 @@
                     if (v.pharmacyCharge > 0 && matchedInv.pharmacyCharge <= 0) matchedInv.pharmacyCharge = v.pharmacyCharge;
                     if (v.customCharges && v.customCharges.length > 0 && matchedInv.customCharges.length === 0) matchedInv.customCharges = v.customCharges;
                     if (v.treatment && v.treatment !== 'Dental Treatment & Procedure') matchedInv.treatment = v.treatment;
-                    if (v.advancePayment > 0 && matchedInv.advancePayment <= 0) matchedInv.advancePayment = v.advancePayment;
-                    if (v.balanceRemaining > 0 && matchedInv.balanceRemaining <= 0 && !(matchedInv.totalAmount > 0 && matchedInv.advancePayment >= matchedInv.totalAmount)) {
-                        matchedInv.balanceRemaining = v.balanceRemaining;
-                    }
-                    if (matchedInv.advancePayment > 0 && v.advancePayment <= 0) v.advancePayment = matchedInv.advancePayment;
-                    if (matchedInv.balanceRemaining > 0 && v.balanceRemaining <= 0 && !(v.totalAmount > 0 && v.advancePayment >= v.totalAmount)) {
-                        v.balanceRemaining = matchedInv.balanceRemaining;
-                    }
-                    if (matchedInv.totalAmount > 0 && matchedInv.advancePayment >= matchedInv.totalAmount) {
-                        matchedInv.balanceRemaining = 0;
-                        v.balanceRemaining = 0;
-                    } else if ((matchedInv.advancePayment > 0 || String(matchedInv.paymentMode || '').toLowerCase().includes('pending')) && matchedInv.balanceRemaining <= 0) {
-                        matchedInv.balanceRemaining = roundMoney(Math.max(0, matchedInv.totalAmount - matchedInv.advancePayment));
-                        v.balanceRemaining = matchedInv.balanceRemaining;
+                    // Copy advance, balance and mode together so a settled invoice never picks up an old balance.
+                    const paySrc = hasPayInfo(matchedInv) ? matchedInv : (hasPayInfo(v) ? v : null);
+                    if (paySrc) {
+                        const adv = roundMoney(Math.max(0, parseNum(paySrc.advancePayment)));
+                        const bal = (matchedInv.totalAmount > 0 && adv >= matchedInv.totalAmount)
+                            ? 0
+                            : (parseNum(paySrc.balanceRemaining) > 0
+                                ? roundMoney(paySrc.balanceRemaining)
+                                : roundMoney(Math.max(0, matchedInv.totalAmount - adv)));
+                        const mode = paySrc.paymentMode || 'Cash';
+                        [matchedInv, v].forEach(t => { t.advancePayment = adv; t.balanceRemaining = bal; t.paymentMode = mode; });
                     }
                     if (p.opNumber && !matchedInv.opNumber) matchedInv.opNumber = p.opNumber;
                     if (p.address && !matchedInv.address) matchedInv.address = p.address;
@@ -2051,7 +2168,6 @@
 
         // Pick (advancePayment, balanceRemaining) atomically from the highest-priority authoritative source
         // so an updated invoice (including settling balance to 0) is never polluted by stale values from another copy.
-        const hasPayInfo = (src) => Boolean(src && (parseNum(src.advancePayment) > 0 || parseNum(src.balanceRemaining) > 0 || String(src.paymentMode || '').toLowerCase().includes('pending')));
         let paySource = rawInv;
         if (isOvRecent && Math.abs(parseNum(matchedOv.totalAmount) - resolvedTotal) < 1.0) {
             paySource = matchedOv;
@@ -2100,12 +2216,14 @@
         if (!payload) return;
         const list = readJsonStorage(STORAGE_KEYS.pendingSync, []);
         const key = (payload.action === 'updatePatientVisitStatus' ? `status_${payload.visitId || payload.invoiceNo || payload.opNumber || payload.phone}` : '') ||
+            (payload.action === 'generateInvoice' ? `inv_${cleanInvKey(payload.invoiceNo || '')}` : '') ||
             (payload.action === 'updatePatientAppointmentDate' ? `appt_${payload.visitId || payload.invoiceNo || payload.opNumber || payload.phone}` : '') ||
             payload.visitId ||
             cleanInvKey(payload.invoiceNo || '') ||
             `${payload.fullName || ''}_${payload.phone || ''}_${payload.timestamp || ''}`;
         const idx = list.findIndex(item => {
             const k = (item.action === 'updatePatientVisitStatus' ? `status_${item.visitId || item.invoiceNo || item.opNumber || item.phone}` : '') ||
+                (item.action === 'generateInvoice' ? `inv_${cleanInvKey(item.invoiceNo || '')}` : '') ||
                 (item.action === 'updatePatientAppointmentDate' ? `appt_${item.visitId || item.invoiceNo || item.opNumber || item.phone}` : '') ||
                 item.visitId ||
                 cleanInvKey(item.invoiceNo || '') ||
@@ -2126,7 +2244,7 @@
                 const res = await fetchWithTimeout(SCRIPT_URL, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                    body: JSON.stringify(item)
+                    body: JSON.stringify(toUploadPayload(item))
                 }, 12000);
                 const txt = await res.text();
                 let json = null;
@@ -2138,8 +2256,20 @@
                         const hasInv = Boolean(retInv.invoiceNo) && !item.staffIntakeOnly;
                         if (retOp) {
                             upsertLocalPatient(
-                                { ...item, opNumber: retOp },
-                                hasInv ? { ...retInv, opNumber: retOp } : null
+                                {
+                                    ...item,
+                                    opNumber: retOp,
+                                    visitStatus: item.visitStatus || (item.action === 'generateInvoice' ? 'Invoice Generated' : '')
+                                },
+                                hasInv ? {
+                                    ...item,
+                                    ...retInv,
+                                    invoiceNo: item.invoiceNo || retInv.invoiceNo,
+                                    opNumber: retOp,
+                                    advancePayment: parseNum(item.advancePayment),
+                                    balanceRemaining: parseNum(item.balanceRemaining),
+                                    paymentMode: item.paymentMode || 'Cash'
+                                } : null
                             );
                         }
                     }
@@ -2178,7 +2308,7 @@
 
             const ts = Date.now();
             const [patRes, aptRes, invCsv, patCsv, aptCsv] = await Promise.allSettled([
-                fetchWithTimeout(`${SCRIPT_URL}?action=getPatients&_ts=${ts}`, { cache: 'no-store' }, 12000).then(r => r.json()),
+                fetchWithTimeout(`${SCRIPT_URL}?action=getPatients&_ts=${ts}`, { cache: 'no-store' }, 12000).then(r => r.json()).then(decodePaymentTags),
                 fetchWithTimeout(`${SCRIPT_URL}?action=getAppointments&type=all&_ts=${ts}`, { cache: 'no-store' }, 10000).then(r => r.json()),
                 fetchInvoicesCsv(),
                 fetchPatientsCsv(),
@@ -2209,6 +2339,12 @@
                 cloudInvoices = Array.isArray(invCsv.value.items) ? invCsv.value.items : [];
                 invoicesCloudOk = true;
                 fromCloud = true;
+                // The Invoices tab is the source of truth: ignore older copies of the same invoice in the directory response.
+                const sheetKeys = new Set(cloudInvoices.map(i => cleanInvKey(i.invoiceNo)).filter(k => !isPlaceholderInvKey(k)));
+                cloudPatients = cloudPatients.map(p => (p && Array.isArray(p.invoices))
+                    ? { ...p, invoices: p.invoices.filter(i =>
+                        !sheetKeys.has(cleanInvKey(distinctInvoiceNo(i.invoiceNo || i.id, i.fullName || p.fullName, i.phone || p.phone)))) }
+                    : p);
             }
             if (aptRes.status === 'fulfilled' && aptRes.value && aptRes.value.status === 'success' && Array.isArray(aptRes.value.data)) {
                 cloudAppointments = aptRes.value.data;
@@ -2239,7 +2375,7 @@
                 .filter(Boolean);
 
             const basePatients = patientsCloudOk ? [...cloudPatients, ...pendingPatients] : [...localPatients];
-            const baseInvoices = invoicesCloudOk ? [...cloudInvoices, ...pendingInvoices] : [...localInvoices];
+            const baseInvoices = invoicesCloudOk ? [...pendingInvoices, ...cloudInvoices] : [...localInvoices];
             const merged = enrichPatientsAndInvoices(basePatients, baseInvoices);
 
             // Preserve newly registered / revisited Pending intake visits, then apply appointment dates and doctor status overrides
@@ -2711,7 +2847,8 @@ Thank you!
 
     // --- Save / Generate Invoice to Local + Google Apps Script ---
     async function saveInvoiceOnlineAndLocal(payload) {
-        const invNo = payload.invoiceNo || ('INV-' + localDateYmd().replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000));
+        const invNo = payload.invoiceNo || newInvoiceNo();
+        const invoicePayload = { ...payload, action: 'generateInvoice', invoiceNo: invNo };
         const localInv = upsertLocalInvoice({
             ...payload,
             invoiceNo: invNo,
@@ -2731,11 +2868,7 @@ Thank you!
             const res = await fetchWithTimeout(SCRIPT_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                    ...payload,
-                    action: 'generateInvoice',
-                    invoiceNo: invNo
-                })
+                body: JSON.stringify(toUploadPayload(invoicePayload))
             }, 15000);
 
             const text = await res.text();
@@ -2755,7 +2888,8 @@ Thank you!
                     customCharges: Array.isArray(payload.customCharges) ? payload.customCharges : localInv.customCharges,
                     totalAmount: parseNum(payload.totalAmount) || parseNum(result.invoice.totalAmount),
                     advancePayment: payload.advancePayment !== undefined ? parseNum(payload.advancePayment) : localInv.advancePayment,
-                    balanceRemaining: payload.balanceRemaining !== undefined ? parseNum(payload.balanceRemaining) : localInv.balanceRemaining
+                    balanceRemaining: payload.balanceRemaining !== undefined ? parseNum(payload.balanceRemaining) : localInv.balanceRemaining,
+                    paymentMode: payload.paymentMode || localInv.paymentMode
                 });
                 if (merged) {
                     upsertLocalPatient({
@@ -2767,14 +2901,16 @@ Thank you!
                 }
                 return { ok: true, synced: true, invoice: merged };
             }
+            queuePendingRegistration(invoicePayload);
             return { ok: true, synced: false, invoice: localInv, warning: (result && result.message) || 'Saved locally' };
         } catch (err) {
+            queuePendingRegistration(invoicePayload);
             return { ok: true, synced: false, invoice: localInv, warning: err.message || 'Saved offline locally' };
         }
     }
 
     async function completePatientTreatment(payload) {
-        const invNo = payload.invoiceNo || ('INV-' + localDateYmd().replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000));
+        const invNo = payload.invoiceNo || newInvoiceNo();
         const visitStatus = payload.visitStatus || 'Invoice Generated';
         const fullPayload = {
             ...payload,
@@ -2809,7 +2945,7 @@ Thank you!
             const res = await fetchWithTimeout(SCRIPT_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify(fullPayload)
+                body: JSON.stringify(toUploadPayload(fullPayload))
             }, 15000);
 
             const text = await res.text();
@@ -2829,7 +2965,8 @@ Thank you!
                     customCharges: Array.isArray(fullPayload.customCharges) ? fullPayload.customCharges : localInv.customCharges,
                     totalAmount: parseNum(fullPayload.totalAmount),
                     advancePayment: parseNum(fullPayload.advancePayment),
-                    balanceRemaining: parseNum(fullPayload.balanceRemaining)
+                    balanceRemaining: parseNum(fullPayload.balanceRemaining),
+                    paymentMode: fullPayload.paymentMode || localInv.paymentMode
                 });
                 upsertLocalPatient({ ...fullPayload, invoiceNo: mergedInv.invoiceNo }, mergedInv);
                 return { ok: true, synced: true, invoice: mergedInv, visitId: fullPayload.visitId, visitStatus };
@@ -3315,6 +3452,12 @@ Thank you!
         sortableDateTimeKey,
         formatDisplayDate,
         extractAgeFromDob,
+        newInvoiceNo,
+        distinctInvoiceNo,
+        hasPayInfo,
+        splitPaymentTag,
+        addPaymentTag,
+        decodePaymentTags,
         isDummyPatient,
         isDummyInvoice,
         isDummyAppointment,

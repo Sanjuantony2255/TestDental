@@ -15,8 +15,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Test website & check Pages setting
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.pages.outputs.ready }}
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 🧪 Test Website & Apps Script
+        run: node --test tests/*.test.js
+
+      - name: 🔎 Check that GitHub Pages is turned on
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mode=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null) || mode=off
+          if [ "$mode" = "workflow" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$mode" = "legacy" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "GitHub Pages publishes this branch directly, so there is nothing to deploy here." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            msg="Website not published: open https://github.com/$GITHUB_REPOSITORY/settings/pages, set Source to 'GitHub Actions', then run this workflow again."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   deploy:
     name: Deploy Clinic Web Portal
+    needs: check
+    if: needs.check.outputs.ready == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -28,13 +60,11 @@ jobs:
       - name: 📦 Prepare static site bundle
         run: |
           mkdir -p _site
-          cp -f *.html *.js *.css *.json .nojekyll _site/ 2>/dev/null || true
+          cp -f *.html *.js *.css clinic_data.json .nojekyll _site/
           cp -r assets _site/
 
       - name: ⚙️ Setup GitHub Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: 📤 Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
@@ -44,4 +74,3 @@ jobs:
       - name: 🚀 Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-

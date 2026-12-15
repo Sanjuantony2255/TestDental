@@ -13,11 +13,76 @@ class ApiService {
       'https://script.google.com/macros/s/AKfycbyC1zFwfNFa8w-wLJGdEE9ladkNL2rZk-gIfx68CX76upxyQrI1Lar8Tb6BGEvLX4q0/exec';
 
   static const String patientsSheetCsvUrl =
-      'https://docs.google.com/spreadsheets/d/$spreadsheetId/gviz/tq?tqx=out:csv&sheet=Patients';
+      'https://docs.google.com/spreadsheets/d/$spreadsheetId/gviz/tq?tqx=out:csv&headers=1&sheet=Patients';
   static const String appointmentsSheetCsvUrl =
-      'https://docs.google.com/spreadsheets/d/$spreadsheetId/gviz/tq?tqx=out:csv&sheet=Appointments';
+      'https://docs.google.com/spreadsheets/d/$spreadsheetId/gviz/tq?tqx=out:csv&headers=1&sheet=Appointments';
   static const String invoicesSheetCsvUrl =
-      'https://docs.google.com/spreadsheets/d/$spreadsheetId/gviz/tq?tqx=out:csv&sheet=Invoices';
+      'https://docs.google.com/spreadsheets/d/$spreadsheetId/gviz/tq?tqx=out:csv&headers=1&sheet=Invoices';
+
+  // Only the exact demo records shipped with early builds are hidden. A common name or a phone number
+  // on its own must never hide a real patient.
+  static const _demoNames = {'rajesh kumar', 'ramesh kumar'};
+  static const _demoPhones = {'9845012345', '9876543210', '9998887776'};
+  static const _demoInvoiceIds = {
+    'INV-2026-001', 'INV-20261013-3604', 'INV-20261013-3503', 'INV-20261013-2386', 'INV-20261014-9713',
+  };
+  static const _demoAppointmentIds = {'APT-20261014-4821', 'APT-20261013-2755'};
+
+  static bool _isDemoIdentity(String name, String phone) {
+    final n = name.trim().toLowerCase();
+    if (n == 'test patient') return true;
+    final digits = phone.replaceAll(RegExp(r'\D'), '');
+    final p10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+    return _demoNames.contains(n) && _demoPhones.contains(p10);
+  }
+
+  static bool isDummyPatient(String name, String phone, String id) =>
+      _isDemoIdentity(name, phone) || phone.trim() == '133564456156' || id == 'PAT-133564456156';
+
+  static bool isDummyAppointment(String id, String name, String phone) =>
+      _isDemoIdentity(name, phone) ||
+      id.contains('20261024-00') ||
+      id.contains('DUMMY') ||
+      _demoAppointmentIds.contains(id);
+
+  static bool isDummyInvoice(String id, String name, String phone) =>
+      _isDemoIdentity(name, phone) || id.contains('DUMMY') || _demoInvoiceIds.contains(id);
+
+  /// Earlier website versions numbered invoices from a counter that restarted on each page load
+  /// (INV-20261215-0002), so different patients share numbers. Real numbers never start with 0. A suffix derived
+  /// from the patient separates them, identically here and in the website's clinic-core.js.
+  static String distinctInvoiceNo(String invoiceNo, String name, String phone) {
+    final raw = invoiceNo.trim();
+    final n = name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (n.isEmpty || !RegExp(r'^INV-\d{8}-0\d{3}$', caseSensitive: false).hasMatch(raw)) return raw;
+    final digits = phone.replaceAll(RegExp(r'\D'), '');
+    final p10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+    int h = 0;
+    for (final unit in '$n|$p10'.codeUnits) {
+      h = (h * 31 + unit) % 1000003;
+    }
+    return '$raw-${1000 + (h % 9000)}';
+  }
+
+  /// Older backends append a second row when an invoice is edited. Keeps only the last row per invoice number.
+  static List<VisitRecord> latestVisitPerInvoice(List<VisitRecord> visits) {
+    final result = <VisitRecord>[];
+    for (final v in visits) {
+      final idx = isPlaceholderInvoiceId(v.invoiceId)
+          ? -1
+          : result.indexWhere((e) => e.invoiceId.trim().toLowerCase() == v.invoiceId.trim().toLowerCase());
+      if (idx < 0) {
+        result.add(v);
+      } else {
+        final prev = result[idx];
+        result[idx] = v.copyWith(
+          visitId: v.visitId.isNotEmpty ? v.visitId : prev.visitId,
+          status: visitStatusPriority(prev.status) > visitStatusPriority(v.status) ? prev.status : v.status,
+        );
+      }
+    }
+    return result;
+  }
 
   /// Posts appointment to Google Apps Script / Google Calendar
   static Future<bool> syncAppointmentOnline(Appointment apt) async {
@@ -151,7 +216,11 @@ class ApiService {
           'totalAmount': (invoice?.totalAmount ?? 0).toString(),
           'advancePayment': (invoice?.advancePayment ?? 0).toString(),
           'balanceRemaining': (invoice?.balanceRemaining ?? 0).toString(),
-          'paymentMode': invoice?.paymentMode ?? 'Cash',
+          'paymentMode': PaymentTag.encode(
+            invoice?.paymentMode ?? 'Cash',
+            invoice?.advancePayment ?? 0.0,
+            invoice?.balanceRemaining ?? 0.0,
+          ),
           'notes': invoice?.notes ?? '',
           'date': invoice?.date ?? patient.registrationDate,
           'appointmentDate': patient.visits.isNotEmpty
@@ -242,7 +311,7 @@ class ApiService {
       'totalAmount': invoice.totalAmount,
       'advancePayment': invoice.advancePayment,
       'balanceRemaining': invoice.balanceRemaining,
-      'paymentMode': invoice.paymentMode,
+      'paymentMode': PaymentTag.encode(invoice.paymentMode, invoice.advancePayment, invoice.balanceRemaining),
       'notes': invoice.notes,
       'date': invoice.date,
       'appointmentDate': invoice.date,
@@ -783,33 +852,10 @@ class ApiService {
     final List<Appointment> appointments = [];
     final List<Invoice> invoices = [];
     final List<InventoryItem> inventory = [];
+    final Set<String> sheetInvoiceIds = {};
     bool patientsCloudOk = false;
     bool appointmentsCloudOk = false;
     bool invoicesCloudOk = false;
-
-    // Helper checks to filter out any test dummy data
-    bool isDummyPatient(String name, String phone, String id) {
-      final n = name.trim().toLowerCase();
-      final p = phone.trim();
-      return n == 'test patient' || n == 'rajesh kumar' || n == 'ramesh kumar' ||
-          p == '9845012345' || p == '9876543210' || p == '9998887776' ||
-          p == '133564456156' || id == 'PAT-133564456156' || id == 'PAT-1001' || id == 'PAT-9876543210';
-    }
-
-    bool isDummyAppointment(String id, String name, String phone) {
-      final n = name.trim().toLowerCase();
-      final p = phone.trim();
-      return n == 'test patient' || n == 'rajesh kumar' || n == 'ramesh kumar' ||
-          p == '9845012345' || p == '9876543210' || p == '9998887776' ||
-          id.contains('20261024-00') || id == 'APT-20261014-4821' || id == 'APT-20261013-2755';
-    }
-
-    bool isDummyInvoice(String id, String name) {
-      final n = name.trim().toLowerCase();
-      return n == 'test patient' || n == 'rajesh kumar' || n == 'ramesh kumar' ||
-          id == 'INV-2026-001' || id == 'INV-20261013-3604' || id == 'INV-20261013-3503' ||
-          id == 'INV-20261013-2386' || id == 'INV-20261014-9713';
-    }
 
     // Direct Google Apps Script and Google Sheet fetching only (no static dummy data)
     // 1. Fetch Google Apps Script live Patients
@@ -822,6 +868,7 @@ class ApiService {
         final data = jsonDecode(res.body);
         if (data is Map && data['status'] == 'success' && data['data'] is List) {
           patientsCloudOk = true;
+          PaymentTag.decodeAll(data['data']);
           final listData = data['data'] as List;
           final repTotalInv = data['totalInvoices'];
           if (listData.isEmpty) {
@@ -875,7 +922,7 @@ class ApiService {
                   final vNotes = v['notes']?.toString() ?? vTreatDesc;
                   final vChief = (v['chiefComplaint'] ?? '').toString();
                   final vIdStr = (v['visitId'] ?? '').toString().trim();
-                  final vInvNo = v['invoiceId']?.toString() ?? v['invoiceNo']?.toString() ?? '';
+                  final vInvNo = distinctInvoiceNo(v['invoiceId']?.toString() ?? v['invoiceNo']?.toString() ?? '', name, phone);
                   final vTot = (v['amount'] as num?)?.toDouble() ?? (v['totalAmount'] as num?)?.toDouble() ?? 0.0;
                   final rawVStatus = (v['visitStatus'] ?? v['status'] ?? '').toString().trim();
                   final hasValidVInv = !isPlaceholderInvoiceId(vInvNo);
@@ -947,7 +994,7 @@ class ApiService {
                     customCharges: vCustoms,
                   ));
 
-                  if (effectiveVTot > 0 && vInvNo.isNotEmpty && !vInvNo.toLowerCase().contains('sheet') && !isDummyInvoice(vInvNo, name)) {
+                  if (effectiveVTot > 0 && vInvNo.isNotEmpty && !vInvNo.toLowerCase().contains('sheet') && !isDummyInvoice(vInvNo, name, phone)) {
                     final visitInv = Invoice(
                       id: vInvNo,
                       patientName: name,
@@ -981,8 +1028,10 @@ class ApiService {
                         xrayCharge: invoices[exIdx].xrayCharge > 0 ? invoices[exIdx].xrayCharge : visitInv.xrayCharge,
                         pharmacyCharge: invoices[exIdx].pharmacyCharge > 0 ? invoices[exIdx].pharmacyCharge : visitInv.pharmacyCharge,
                         customCharges: invoices[exIdx].customCharges.isNotEmpty ? invoices[exIdx].customCharges : visitInv.customCharges,
-                        advancePayment: invoices[exIdx].advancePayment > 0 ? invoices[exIdx].advancePayment : visitInv.advancePayment,
-                        balanceRemaining: invoices[exIdx].balanceRemaining > 0 ? invoices[exIdx].balanceRemaining : visitInv.balanceRemaining,
+                        totalAmount: visitInv.totalAmount,
+                        advancePayment: visitInv.advancePayment,
+                        balanceRemaining: visitInv.balanceRemaining,
+                        paymentMode: visitInv.paymentMode,
                         opNumber: invoices[exIdx].opNumber.isNotEmpty ? invoices[exIdx].opNumber : visitInv.opNumber,
                         address: invoices[exIdx].address.isNotEmpty ? invoices[exIdx].address : visitInv.address,
                       );
@@ -993,6 +1042,11 @@ class ApiService {
                 }
               }
             }
+
+            final latestVisits = latestVisitPerInvoice(visits);
+            visits
+              ..clear()
+              ..addAll(latestVisits);
 
             final existingLiveIdx = livePatients.indexWhere(
               (p) => samePatientIdentity(p, name: name, phone: phone, opNumber: effectiveOp),
@@ -1177,7 +1231,7 @@ class ApiService {
                 tCharge = totalAmt - known;
               }
 
-              final rawInv = _safeCell(r, colInv);
+              final rawInv = distinctInvoiceNo(_safeCell(r, colInv), name, phone);
               final rawVisitId = colVisitId >= 0 ? _safeCell(r, colVisitId) : '';
               final rawVisitStatus = colVisitStatus >= 0 ? _safeCell(r, colVisitStatus) : '';
               final hasValidCsvInv = !isPlaceholderInvoiceId(rawInv);
@@ -1185,12 +1239,17 @@ class ApiService {
                   ? rawVisitStatus
                   : ((totalAmt <= 0 && (!hasValidCsvInv || treatVal.trim().isEmpty)) ? 'Pending' : 'Completed');
               final invNo = rawInv.isNotEmpty ? rawInv : (visitStatus == 'Pending' ? '' : 'INV-SHEET');
-              final advAmt = colAdvance >= 0 ? (double.tryParse(_safeCell(r, colAdvance).replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0) : 0.0;
+              double advAmt = colAdvance >= 0 ? (double.tryParse(_safeCell(r, colAdvance).replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0) : 0.0;
               final rawBalCell = colBalance >= 0 ? _safeCell(r, colBalance).replaceAll(RegExp(r'[^0-9.]'), '') : '';
-              final parsedBalCell = rawBalCell.isNotEmpty ? (double.tryParse(rawBalCell) ?? 0.0) : -1.0;
+              double parsedBalCell = rawBalCell.isNotEmpty ? (double.tryParse(rawBalCell) ?? 0.0) : -1.0;
               final chiefComp = colChief >= 0 ? _safeCell(r, colChief) : '';
-              final payMode = colPayMode >= 0 && _safeCell(r, colPayMode).isNotEmpty ? _safeCell(r, colPayMode) : 'Cash';
+              final payTag = PaymentTag.parse(colPayMode >= 0 ? _safeCell(r, colPayMode) : '');
+              final payMode = payTag.mode.isNotEmpty ? payTag.mode : 'Cash';
               final isPendingPayMode = payMode.toLowerCase().contains('pending');
+              if (payTag.tagged && advAmt <= 0 && parsedBalCell <= 0) {
+                advAmt = payTag.advance;
+                parsedBalCell = payTag.balance;
+              }
               double balAmt = 0.0;
               if (totalAmt > 0 && advAmt >= totalAmt) {
                 balAmt = 0.0;
@@ -1278,6 +1337,16 @@ class ApiService {
                   totalBilled: totalAmt,
                   visits: [visit],
                 ));
+              }
+            }
+            for (int i = 0; i < csvPatients.length; i++) {
+              final latest = latestVisitPerInvoice(csvPatients[i].visits);
+              if (latest.length != csvPatients[i].visits.length) {
+                csvPatients[i] = csvPatients[i].copyWith(
+                  visits: latest,
+                  totalVisits: latest.length,
+                  totalBilled: latest.fold<double>(0.0, (s, v) => s + v.amount),
+                );
               }
             }
             if (csvPatients.isNotEmpty) {
@@ -1493,7 +1562,7 @@ class ApiService {
             final r = rows[i];
             if (r.isEmpty) continue;
 
-            final invId = _safeCell(r, colId);
+            String invId = _safeCell(r, colId);
             if (invId.toLowerCase().contains('invoice') && hasHeader) continue;
 
             // Handle column fallback if header is absent
@@ -1545,16 +1614,15 @@ class ApiService {
             }
 
             if (pName.isEmpty && phone.isEmpty && invId.isEmpty) continue;
-            if (isDummyInvoice(invId, pName)) continue;
+            invId = distinctInvoiceNo(invId, pName, phone);
+            if (isDummyInvoice(invId, pName, phone)) continue;
 
             String dateStr = rawDate;
             if (dateStr.isEmpty) dateStr = '2026-10-14';
             final dMatch = RegExp(r'^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})').firstMatch(dateStr);
             if (dMatch != null) {
-              final day = dMatch.group(1)!.padLeft(2, '0');
-              final month = dMatch.group(2)!.padLeft(2, '0');
-              final year = dMatch.group(3)!;
-              dateStr = '$year-$month-$day';
+              final normalized = normalizeYmd(dateStr);
+              if (normalized.isNotEmpty) dateStr = normalized;
             } else if (dateStr.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(dateStr)) {
               dateStr = dateStr.substring(0, 10);
             }
@@ -1580,16 +1648,21 @@ class ApiService {
             }
 
             final rawTot = double.tryParse(rawTotal.replaceAll(RegExp(r'[^0-9.]'), ''));
-            final advAmt = double.tryParse(rawAdvance.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
+            final payTag = PaymentTag.parse(rawPayMode);
+            double advAmt = double.tryParse(rawAdvance.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
             final customSum = customs.fold<double>(0.0, (s, c) => s + c.amount);
             final total = (rawTot != null && rawTot > 0) ? rawTot : (consult + xray + pharm + tCharge + customSum);
             if (total <= 0) continue;
             final cleanBalStr = rawBalance.replaceAll(RegExp(r'[^0-9.]'), '');
-            final parsedBalInv = cleanBalStr.isNotEmpty ? (double.tryParse(cleanBalStr) ?? 0.0) : -1.0;
+            double parsedBalInv = cleanBalStr.isNotEmpty ? (double.tryParse(cleanBalStr) ?? 0.0) : -1.0;
+            if (payTag.tagged && advAmt <= 0 && parsedBalInv <= 0) {
+              advAmt = payTag.advance;
+              parsedBalInv = payTag.balance;
+            }
             final balAmt = (parsedBalInv > 0 || advAmt >= total || (parsedBalInv == 0 && advAmt <= 0))
                 ? (parsedBalInv < 0 ? 0.0 : parsedBalInv)
                 : (advAmt > 0 ? (total - advAmt).clamp(0.0, double.infinity) : 0.0);
-            final payMode = rawPayMode.isNotEmpty ? rawPayMode : 'Cash';
+            final payMode = payTag.mode.isNotEmpty ? payTag.mode : 'Cash';
 
             final knownCharges = consult + xray + pharm + customSum;
             double resolvedTreatmentCharge = tCharge;
@@ -1646,16 +1719,23 @@ class ApiService {
             );
 
             final existingIdx = invoices.indexWhere((it) => it.id.toLowerCase() == inv.id.toLowerCase());
+            final isRepeatedRow = !sheetInvoiceIds.add(inv.id.toLowerCase());
             if (existingIdx >= 0) {
               final cur = invoices[existingIdx];
+              // Advance, balance and mode always move together; the last sheet row for an invoice is the current one.
+              final hasPay = inv.advancePayment > 0 ||
+                  inv.balanceRemaining > 0 ||
+                  inv.paymentMode.toLowerCase().contains('pending');
+              final pay = (hasPay || isRepeatedRow) ? inv : cur;
               invoices[existingIdx] = inv.copyWith(
                 treatment: inv.treatment.isNotEmpty ? inv.treatment : cur.treatment,
                 treatmentCharge: inv.treatmentCharge > 0 ? inv.treatmentCharge : cur.treatmentCharge,
                 consultationCharge: inv.consultationCharge > 0 ? inv.consultationCharge : cur.consultationCharge,
                 xrayCharge: inv.xrayCharge > 0 ? inv.xrayCharge : cur.xrayCharge,
                 pharmacyCharge: inv.pharmacyCharge > 0 ? inv.pharmacyCharge : cur.pharmacyCharge,
-                advancePayment: inv.advancePayment > 0 ? inv.advancePayment : cur.advancePayment,
-                balanceRemaining: inv.balanceRemaining > 0 ? inv.balanceRemaining : cur.balanceRemaining,
+                advancePayment: pay.advancePayment,
+                balanceRemaining: pay.balanceRemaining,
+                paymentMode: pay.paymentMode,
                 opNumber: inv.opNumber.isNotEmpty ? inv.opNumber : cur.opNumber,
                 address: inv.address.isNotEmpty ? inv.address : cur.address,
                 notes: inv.notes.isNotEmpty ? inv.notes : cur.notes,
@@ -1754,7 +1834,7 @@ class ApiService {
     // Final strict filter: remove any dummy test data
     patients.removeWhere((p) => isDummyPatient(p.name, p.phone, p.id));
     appointments.removeWhere((a) => isDummyAppointment(a.id, a.patientName, a.phone));
-    invoices.removeWhere((i) => isDummyInvoice(i.id, i.patientName));
+    invoices.removeWhere((i) => isDummyInvoice(i.id, i.patientName, i.phone));
 
     // Sort visits, patients, and invoices newest-first cleanly
     for (int i = 0; i < patients.length; i++) {

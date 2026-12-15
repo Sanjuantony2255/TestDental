@@ -598,9 +598,10 @@ document.addEventListener('DOMContentLoaded', () => {
         forceDeleteForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             const pwd = (forceDeleteAdminPwd ? forceDeleteAdminPwd.value : '').trim();
-            if (pwd !== '118022') {
+            // The password itself is checked by Apps Script, which may have its own private one.
+            if (!pwd) {
                 if (forceDeletePwdError) {
-                    forceDeletePwdError.textContent = 'Incorrect admin password. Delete cancelled.';
+                    forceDeletePwdError.textContent = 'Enter the admin password.';
                     forceDeletePwdError.style.display = 'block';
                 }
                 return;

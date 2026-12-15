@@ -22,6 +22,67 @@ class CustomChargeItem {
   );
 }
 
+/// Carries advance/balance inside Payment Mode, e.g. "Cash (Advance: 500.00, Balance: 1500.00)".
+///
+/// Older Apps Script deployments have no Advance/Balance columns and silently drop those fields, but they do
+/// store Payment Mode. Uploads add the tag and every read strips it, so the amounts reach all devices.
+class PaymentTag {
+  static final RegExp _re = RegExp(
+    r'\s*\(Advance:\s*([\d.]+),\s*Balance:\s*([\d.]+)\)\s*$',
+    caseSensitive: false,
+  );
+
+  final String mode;
+  final bool tagged;
+  final double advance;
+  final double balance;
+
+  const PaymentTag._(this.mode, this.tagged, this.advance, this.balance);
+
+  factory PaymentTag.parse(String? raw) {
+    final text = (raw ?? '').trim();
+    final m = _re.firstMatch(text);
+    if (m == null) return PaymentTag._(text, false, 0.0, 0.0);
+    final base = text.replaceAll(_re, '').trim();
+    return PaymentTag._(
+      base.isNotEmpty ? base : 'Cash',
+      true,
+      double.tryParse(m.group(1)!) ?? 0.0,
+      double.tryParse(m.group(2)!) ?? 0.0,
+    );
+  }
+
+  static String encode(String mode, double advance, double balance) {
+    final parsed = PaymentTag.parse(mode).mode;
+    final base = parsed.isNotEmpty ? parsed : 'Cash';
+    if (advance <= 0 && balance <= 0) return base;
+    return '$base (Advance: ${advance.toStringAsFixed(2)}, Balance: ${balance.toStringAsFixed(2)})';
+  }
+
+  /// Restores advance/balance on every record inside a decoded JSON response, in place.
+  static dynamic decodeAll(dynamic node) {
+    if (node is List) {
+      for (final item in node) {
+        decodeAll(item);
+      }
+    } else if (node is Map) {
+      final tag = PaymentTag.parse(node['paymentMode']?.toString());
+      if (tag.tagged) {
+        double num0(dynamic v) => v is num ? v.toDouble() : (double.tryParse(v?.toString() ?? '') ?? 0.0);
+        node['paymentMode'] = tag.mode;
+        if (num0(node['advancePayment']) <= 0 && num0(node['balanceRemaining']) <= 0) {
+          node['advancePayment'] = tag.advance;
+          node['balanceRemaining'] = tag.balance;
+        }
+      }
+      for (final value in node.values) {
+        if (value is List || value is Map) decodeAll(value);
+      }
+    }
+    return node;
+  }
+}
+
 class Invoice {
   final String id;
   final String patientName;
@@ -163,7 +224,10 @@ class Invoice {
     'notes': notes,
   };
 
-  factory Invoice.fromJson(Map<String, dynamic> json) {
+  factory Invoice.fromJson(Map<String, dynamic> source) {
+    final json = source['paymentMode'] == null
+        ? source
+        : (PaymentTag.decodeAll({...source}) as Map).cast<String, dynamic>();
     double parseNum(dynamic val) {
       if (val == null) return 0.0;
       if (val is num) return val.toDouble();

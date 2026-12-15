@@ -1223,9 +1223,9 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
 
     final now = DateTime.now();
     final existingId = widget.existingInvoice?.id.trim() ?? widget.visit.invoiceId.trim();
-    final invoiceId = existingId.isNotEmpty
+    final invoiceId = !ApiService.isPlaceholderInvoiceId(existingId)
         ? existingId
-        : 'INV-${DateFormat('yyyyMMdd').format(now)}-${1000 + Random().nextInt(9000)}';
+        : widget.storage.newInvoiceId();
     final visitId = widget.visit.visitId.trim().isNotEmpty
         ? widget.visit.visitId
         : 'VIS-${DateFormat('yyyyMMdd').format(now)}-${1000 + Random().nextInt(9000)}';

@@ -526,7 +526,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             // Query Apps Script search AND unified cloud sync (patients + Invoices CSV + Appointments) in parallel
             const [searchRes, syncRes] = await Promise.allSettled([
-                C.fetchWithTimeout(`${SCRIPT_URL}?action=search&query=${encodeURIComponent(rawQuery)}`, {}, 10000).then(r => r.json()),
+                C.fetchWithTimeout(`${SCRIPT_URL}?action=search&query=${encodeURIComponent(rawQuery)}`, {}, 10000).then(r => r.json()).then(C.decodePaymentTags),
                 C.syncAllFromCloud()
             ]);
 
@@ -578,6 +578,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (!invMap.has(k)) invMap.set(k, norm);
                     else {
                         const old = invMap.get(k);
+                        // The synced snapshot comes first and is the most complete: keep its payment trio together.
+                        const pay = C.hasPayInfo(old) ? old : norm;
                         invMap.set(k, C.normalizeInvoiceRecord({
                             ...old,
                             ...norm,
@@ -585,8 +587,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             xrayCharge: norm.xrayCharge > 0 ? norm.xrayCharge : old.xrayCharge,
                             pharmacyCharge: norm.pharmacyCharge > 0 ? norm.pharmacyCharge : old.pharmacyCharge,
                             customCharges: (norm.customCharges && norm.customCharges.length) ? norm.customCharges : old.customCharges,
-                            advancePayment: norm.advancePayment > 0 ? norm.advancePayment : old.advancePayment,
-                            balanceRemaining: norm.balanceRemaining > 0 ? norm.balanceRemaining : old.balanceRemaining,
+                            advancePayment: pay.advancePayment,
+                            balanceRemaining: pay.balanceRemaining,
+                            paymentMode: pay.paymentMode,
                             treatment: (norm.treatment && norm.treatment !== 'Dental Treatment & Procedure') ? norm.treatment : old.treatment,
                             opNumber: norm.opNumber || old.opNumber,
                             address: norm.address || old.address,
@@ -1059,13 +1062,14 @@ document.addEventListener('DOMContentLoaded', () => {
             ? (cachedInvoicesList.find(i => C.cleanInvKey(i.invoiceNo) === vKey) || localCached.find(i => C.cleanInvKey(i.invoiceNo) === vKey))
             : null;
 
+        const paySrc = C.hasPayInfo(richInv) ? richInv : visit;
         const merged = C.resolveInvoicePaymentDetails({
             ...visit,
             ...(richInv || {}),
             totalAmount: C.parseNum(richInv && richInv.totalAmount) || C.parseNum(visit.totalAmount),
-            advancePayment: C.parseNum(richInv && richInv.advancePayment) || C.parseNum(visit.advancePayment),
-            balanceRemaining: C.parseNum(richInv && richInv.balanceRemaining) || C.parseNum(visit.balanceRemaining),
-            invoiceNo: visit.invoiceNo || (richInv && richInv.invoiceNo) || ('INV-' + C.localDateYmd().replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000))
+            advancePayment: C.parseNum(paySrc.advancePayment),
+            balanceRemaining: C.parseNum(paySrc.balanceRemaining),
+            invoiceNo: visit.invoiceNo || (richInv && richInv.invoiceNo) || C.newInvoiceNo()
         }, patientProfile);
 
         currentSelectedInvoice = merged;
@@ -1308,11 +1312,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const effectiveProfile = currentPatientProfile || {};
         const effectiveVisit = pendingInvoiceVisit || {};
-        const targetInvNo = editingInvoiceNo || ('INV-' + invDate.replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000));
+        const targetInvNo = editingInvoiceNo || C.newInvoiceNo(invDate);
 
         const payload = {
             action: 'generateInvoice',
             invoiceNo: targetInvNo,
+            visitId: effectiveVisit.visitId || '',
             opNumber: effectiveVisit.opNumber || effectiveProfile.opNumber || '',
             fullName: effectiveVisit.fullName || effectiveVisit.patientName || effectiveProfile.fullName || 'Valued Patient',
             patientName: effectiveVisit.fullName || effectiveVisit.patientName || effectiveProfile.fullName || 'Valued Patient',
