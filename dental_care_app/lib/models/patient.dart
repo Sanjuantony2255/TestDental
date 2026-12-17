@@ -24,6 +24,9 @@ class VisitRecord {
   final String paymentMode;
   final List<CustomChargeItem> customCharges;
 
+  /// IDs of other rows in the sheet that describe this same visit; they are closed together with it.
+  final List<String> mergedVisitIds;
+
   VisitRecord({
     this.visitId = '',
     required this.date,
@@ -46,6 +49,7 @@ class VisitRecord {
     this.balanceRemaining = 0.0,
     this.paymentMode = 'Cash',
     List<CustomChargeItem>? customCharges,
+    this.mergedVisitIds = const [],
   })  : appointmentDate = (appointmentDate != null && appointmentDate.trim().isNotEmpty)
             ? appointmentDate.trim()
             : date,
@@ -80,6 +84,7 @@ class VisitRecord {
     double? balanceRemaining,
     String? paymentMode,
     List<CustomChargeItem>? customCharges,
+    List<String>? mergedVisitIds,
   }) => VisitRecord(
     visitId: visitId ?? this.visitId,
     date: date ?? this.date,
@@ -102,6 +107,7 @@ class VisitRecord {
     balanceRemaining: balanceRemaining ?? this.balanceRemaining,
     paymentMode: paymentMode ?? this.paymentMode,
     customCharges: customCharges ?? this.customCharges,
+    mergedVisitIds: mergedVisitIds ?? this.mergedVisitIds,
   );
 
   Map<String, dynamic> toJson() => {
@@ -126,6 +132,7 @@ class VisitRecord {
     'balanceRemaining': balanceRemaining,
     'paymentMode': paymentMode,
     'customCharges': customCharges.map((c) => c.toJson()).toList(),
+    if (mergedVisitIds.isNotEmpty) 'mergedVisitIds': mergedVisitIds,
   };
 
   factory VisitRecord.fromJson(Map<String, dynamic> json) {
@@ -163,6 +170,7 @@ class VisitRecord {
       balanceRemaining: (json['balanceRemaining'] as num?)?.toDouble() ?? double.tryParse(json['balanceRemaining']?.toString() ?? '') ?? 0.0,
       paymentMode: (json['paymentMode'] ?? 'Cash').toString(),
       customCharges: customs,
+      mergedVisitIds: [for (final id in (json['mergedVisitIds'] as List? ?? const [])) id.toString()],
     );
   }
 }

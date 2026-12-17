@@ -287,7 +287,7 @@ void main() {
       expect(find.widgetWithText(TextField, 'OP-10'), findsNothing, reason: 'the OP belongs to the other phone');
       await tester.tap(find.text('Confirm Appointment & Sync'));
       await tester.pump();
-      expect(find.text('Please enter a 10-digit phone number.'), findsOneWidget);
+      expect(find.text(ApiService.phoneError), findsOneWidget);
       expect(storage.appointments, isEmpty);
     });
 

@@ -922,15 +922,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    C.attachPhoneValidation(phoneInput);
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
 
         const hasDoctorAccess = Boolean(window.DentalPortal && window.DentalPortal.canAccessDoctor && window.DentalPortal.canAccessDoctor());
         const isPatientDetailsOnly = !hasDoctorAccess || (e.submitter === savePatientBtn);
 
-        if (phoneInput && C.digitsOnly(phoneInput.value).length < 10) {
-            showToast('Check Phone Number', 'Enter a valid 10-digit phone number.', 'error');
-            showMessage('Please enter a valid 10-digit phone number.', 'error');
+        if (phoneInput && !C.normalizePhone(phoneInput.value)) {
+            showToast('Check Phone Number', C.PHONE_ERROR, 'error');
+            showMessage(C.PHONE_ERROR, 'error');
             phoneInput.focus();
             return;
         }
@@ -940,6 +941,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const formData = new FormData(form);
         const data = Object.fromEntries(formData.entries());
+        data.phone = C.normalizePhone(data.phone);
         data.action = 'patientRegistration';
         data.staffIntakeOnly = true;
         data.skipInvoice = true;
@@ -1065,6 +1067,15 @@ document.addEventListener('DOMContentLoaded', () => {
         data.balanceRemaining = 0;
         data.paymentMode = 'Cash';
         data.invoiceNo = '';
+
+        // Already waiting for this doctor on this date: update that visit instead of adding a second card.
+        const waitingVisit = C.findPendingVisit({ ...data, doctor: data.doctorConsulted });
+        if (waitingVisit) {
+            data.visitId = waitingVisit.visitId;
+            data.timestamp = waitingVisit.timestamp || data.timestamp;
+            if (!data.chiefComplaint) data.chiefComplaint = data.diseaseHistory = waitingVisit.chiefComplaint || '';
+            showToast('Already Registered', `${data.fullName} is already waiting for this doctor on this date. The existing visit was updated.`, 'info');
+        }
 
         // Save locally immediately as Pending for Doctor
         C.upsertLocalPatient(data, null);

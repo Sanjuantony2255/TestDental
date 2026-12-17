@@ -1,5 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyC1zFwfNFa8w-wLJGdEE9ladkNL2rZk-gIfx68CX76upxyQrI1Lar8Tb6BGEvLX4q0/exec';
+    const C = window.ClinicCore;
 
     // Tabs
     const tabBtns = document.querySelectorAll('.apt-tab-btn');
@@ -808,11 +809,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Tab 1: Book Appointment Handler ---
+    C.attachPhoneValidation(aptPhone);
     appointmentForm.addEventListener('submit', async (e) => {
         e.preventDefault();
 
-        if (aptPhone && aptPhone.value.replace(/\D/g, '').length < 10) {
-            showFormMessage('Please enter a valid 10-digit phone number.', 'error');
+        if (aptPhone && !C.normalizePhone(aptPhone.value)) {
+            showFormMessage(C.PHONE_ERROR, 'error');
             aptPhone.focus();
             return;
         }
@@ -825,6 +827,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const formData = new FormData(appointmentForm);
         const data = Object.fromEntries(formData.entries());
         data.action = 'addAppointment';
+        data.phone = C.normalizePhone(data.phone);
         delete data.syncDeviceGoogleCal;
 
         // Ensure doctor is clean
@@ -837,6 +840,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         try {
+            const existing = await findExistingBooking(data);
+            if (existing) {
+                showFormMessage(`${escapeHtml(data.patientName)} already has an appointment with this doctor on ${formatDisplayDate(data.date)} at ${formatTime(existing.time)}. Use Reschedule to change it.`, 'error');
+                return;
+            }
+
             const response = await fetch(SCRIPT_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -945,6 +954,42 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Tab 2: Fetch Today's Appointments ---
+    const duplicateBookingIds = new Map(); // shown booking -> hidden copies of the same booking
+
+    function uniqueAppointments(data) {
+        const list = C.mergeDuplicateAppointments(data || []);
+        list.forEach(a => duplicateBookingIds.set(a.appointmentId, a.duplicateIds || []));
+        return list;
+    }
+
+    /** Cancels the hidden copies, so they do not come back once the shown booking is changed. */
+    async function closeBookingCopies(appointmentId) {
+        const ids = duplicateBookingIds.get(appointmentId) || [];
+        duplicateBookingIds.delete(appointmentId);
+        for (const id of ids) {
+            await fetch(`${SCRIPT_URL}?action=updateAppointmentStatus`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'updateAppointmentStatus', appointmentId: id, status: 'Cancelled' })
+            });
+        }
+    }
+
+    /** An open booking of this patient with the same doctor on the same date. */
+    async function findExistingBooking(data) {
+        let list = C.getCachedSnapshot().appointments;
+        try {
+            const res = await C.fetchWithTimeout(`${SCRIPT_URL}?action=getAppointments&type=date&date=${encodeURIComponent(data.date)}`, { cache: 'no-store' }, 10000);
+            const result = await res.json();
+            if (result.status === 'success' && Array.isArray(result.data)) list = result.data;
+        } catch (_) {}
+        return list.find(a => !isCancelled(a) && String(a.status || '').toLowerCase() !== 'completed' &&
+            C.normalizeYmd(a.date) === C.normalizeYmd(data.date) && C.sameDoctor(a.doctor, data.doctor) &&
+            // The automatic 10:00 booking made at registration may still be given a real time here.
+            !C.isAutoBooking(a) &&
+            C.samePatientIdentity({ fullName: a.patientName, phone: a.phone }, { fullName: data.patientName, phone: data.phone }));
+    }
+
     async function fetchTodayAppointments() {
         todayAppointmentsContainer.innerHTML = `
             <div style="text-align: center; padding: 2rem; color: #64748b;">
@@ -959,11 +1004,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                const list = result.data || [];
+                const list = uniqueAppointments(result.data);
                 if (todayBadge) todayBadge.textContent = list.filter(a => !isCancelled(a)).length;
-                if (result.upcomingCount !== undefined && upcomingBadge) {
-                    upcomingBadge.textContent = result.upcomingCount;
-                }
                 renderAppointmentCards(list, todayAppointmentsContainer, "No appointments scheduled for today yet. Use 'Book Appointment' to add one.");
             } else {
                 todayAppointmentsContainer.innerHTML = `<p style="text-align: center; color: #ef4444; padding: 1.5rem;">${result.message || 'Error loading appointments.'}</p>`;
@@ -997,7 +1039,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                const list = result.data || [];
+                const list = uniqueAppointments(result.data);
                 // Reminders and the shared schedule go out to this list: leave out cancelled and finished bookings.
                 tomorrowAppointmentsList = list.filter(a => !isCancelled(a) && String(a.status || '').toLowerCase() !== 'completed');
                 if (tomorrowBadge) tomorrowBadge.textContent = tomorrowAppointmentsList.length;
@@ -1193,11 +1235,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                const list = (result.data || []).filter(a => !isCancelled(a));
+                const list = uniqueAppointments(result.data).filter(a => !isCancelled(a));
                 if (upcomingBadge) upcomingBadge.textContent = list.length;
-                if (result.todayCount !== undefined && todayBadge) {
-                    todayBadge.textContent = result.todayCount;
-                }
                 renderAppointmentCards(list, upcomingAppointmentsContainer, "No upcoming appointments scheduled. All future appointments will appear here.");
             } else {
                 upcomingAppointmentsContainer.innerHTML = `<p style="text-align: center; color: #ef4444; padding: 1.5rem;">${result.message || 'Error loading upcoming appointments.'}</p>`;
@@ -1230,7 +1269,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                const list = result.data || [];
+                const list = uniqueAppointments(result.data);
                 renderAppointmentCards(list, datewiseAppointmentsContainer, `No appointments scheduled for ${formatDisplayDate(dateVal)}.`);
             } else {
                 datewiseAppointmentsContainer.innerHTML = `<p style="text-align: center; color: #ef4444; padding: 1.5rem;">${result.message || 'Error loading appointments.'}</p>`;
@@ -1284,7 +1323,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                const list = result.data || [];
+                const list = uniqueAppointments(result.data);
                 renderAppointmentCards(list, historyAppointmentsContainer, searchQuery ? `No appointments matching "${escapeHtml(searchQuery)}".` : 'No appointments recorded yet.');
             } else {
                 historyAppointmentsContainer.innerHTML = `<p style="text-align: center; color: #ef4444; padding: 1.5rem;">${result.message || 'Error loading records.'}</p>`;
@@ -1540,6 +1579,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ));
 
             if (result.status === 'success' || isPatientPhoneRefError || isCalNotice) {
+                await closeBookingCopies(payload.appointmentId);
                 closeRescheduleModal();
                 const updatedCalUrl = generateGoogleCalendarLink({
                     patientName: payload.patientName || 'Patient',
@@ -1607,6 +1647,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const text = await res.text();
             const result = JSON.parse(text);
             if (result.status === 'success') {
+                await closeBookingCopies(appointmentId);
                 refreshCurrentTab();
                 fetchTodayAppointments();
                 fetchTomorrowAppointments();

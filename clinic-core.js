@@ -114,6 +114,47 @@
         return (str || '').toString().replace(/\D/g, '');
     }
 
+    const PHONE_ERROR = 'Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9.';
+
+    /**
+     * The number to store, or '' when it is not a valid phone number. Accepts +91, 91 or 0 in front of an Indian mobile
+     * number, and other countries only with + or 00. Must match ApiService.normalizePhone in the app.
+     */
+    function normalizePhone(raw) {
+        const s = String(raw || '').trim().replace(/^'/, '');
+        if (!s || /[^\d+\s().-]/.test(s) || s.lastIndexOf('+') > 0) return '';
+        let d = digitsOnly(s);
+        const international = s.startsWith('+') || d.startsWith('00');
+        if (d.startsWith('00')) d = d.slice(2);
+        if (international && !d.startsWith('91')) return /^[1-9]\d{7,14}$/.test(d) ? `+${d}` : '';
+        if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+        else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+        return /^[6-9]\d{9}$/.test(d) && !/^(\d)\1{9}$/.test(d) ? d : '';
+    }
+
+    /** Shows the phone error under the box as soon as a wrong number is left there, and clears it once corrected. */
+    function attachPhoneValidation(input) {
+        if (!input) return;
+        input.setAttribute('inputmode', 'tel');
+        input.setAttribute('maxlength', '18');
+        const hint = document.createElement('small');
+        hint.className = 'phone-error';
+        hint.setAttribute('role', 'alert');
+        hint.style.cssText = 'display:none;color:#b91c1c;font-weight:600;margin-top:4px;';
+        if (input.parentNode && input.parentNode.appendChild) input.parentNode.appendChild(hint);
+        const show = on => {
+            hint.textContent = on ? PHONE_ERROR : '';
+            hint.style.display = on ? 'block' : 'none';
+            input.setAttribute('aria-invalid', on ? 'true' : 'false');
+        };
+        input.addEventListener('blur', () => show(Boolean(input.value.trim()) && !normalizePhone(input.value)));
+        input.addEventListener('input', () => {
+            const cleaned = input.value.replace(/[^\d+\s().-]/g, '');
+            if (cleaned !== input.value) input.value = cleaned;
+            if (!input.value.trim() || normalizePhone(input.value)) show(false);
+        });
+    }
+
     function last10Digits(str) {
         const d = digitsOnly(str);
         return d.length >= 10 ? d.slice(-10) : d;
@@ -1138,8 +1179,8 @@
                     visitId: visitIdVal,
                     visitStatus: visitStatusVal,
                     timestamp: ts || safeCell(r, colLastVisit) || '',
-                    date: apptDateVal || normalizeYmd(ts) || normalizeYmd(safeCell(r, colLastVisit)) || '',
-                    appointmentDate: apptDateVal || normalizeYmd(ts) || normalizeYmd(safeCell(r, colLastVisit)) || '',
+                    date: apptDateVal || normalizeYmd(safeCell(r, colLastVisit)) || normalizeYmd(ts) || '',
+                    appointmentDate: apptDateVal || normalizeYmd(safeCell(r, colLastVisit)) || normalizeYmd(ts) || '',
                     fullName: name,
                     phone: phone,
                     email: email || resolvedAddr,
@@ -1342,7 +1383,8 @@
                     v.visitStatus || v.status || ((vTot <= 0 && (!vHasValidInv || !vTreatText)) ? 'Pending' : 'Completed')
                 ).trim();
 
-                const apptDateResolved = normalizeYmd(v.appointmentDate || v.date || v.timestamp) || vDate;
+                // Older rows have no Appointment Date: the old backend kept it as the Last Visit Date.
+                const apptDateResolved = normalizeYmd(v.appointmentDate) || normalizeYmd(v.lastVisitDate) || normalizeYmd(v.date || v.timestamp) || vDate;
                 const vAdvNorm = roundMoney(Math.max(0, parseNum(v.advancePayment ?? v.advancePaid ?? v.advance)));
                 const vBalRaw = v.balanceRemaining ?? v.balanceDue ?? v.balance;
                 const vBalParsed = (vBalRaw !== undefined && vBalRaw !== null && vBalRaw !== '')
@@ -1385,7 +1427,10 @@
                     lastVisitDate: v.lastVisitDate || ''
                 };
 
+                if (Array.isArray(v.mergedVisitIds) && v.mergedVisitIds.length) cleanVisit.mergedVisitIds = v.mergedVisitIds;
+
                 if (existingV) {
+                    if (cleanVisit.mergedVisitIds) existingV.mergedVisitIds = cleanVisit.mergedVisitIds;
                     if (!existingV.visitId && cleanVisit.visitId) existingV.visitId = cleanVisit.visitId;
                     if (visitStatusPriority(cleanVisit.visitStatus) > visitStatusPriority(existingV.visitStatus)) {
                         existingV.visitStatus = cleanVisit.visitStatus;
@@ -1629,10 +1674,129 @@
         return { patients, invoices };
     }
 
+    const visitYmd = v => normalizeYmd(v.appointmentDate || v.date || v.timestamp);
+    const isUnbilledVisit = v => parseNum(v.totalAmount) <= 0 && isPlaceholderInvKey(cleanInvKey(v.invoiceNo));
+    function sameDoctor(a, b) {
+        const key = d => String(d || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
+        return !key(a) || !key(b) || key(a) === key(b);
+    }
+
+    /**
+     * True when two records describe one visit: the old backend saved every change as another row with the same
+     * registration time, and one patient can be registered twice for the same doctor and day.
+     * Must match _isSameVisit in the app's storage_service.dart.
+     */
+    function isSameVisit(a, b) {
+        const aId = String(a.visitId || '').trim(), bId = String(b.visitId || '').trim();
+        if (!isUnbilledVisit(a) && !isUnbilledVisit(b)) return false;
+        if (aId && aId === bId) return true;
+        const saved = v => { const k = sortableDateTimeKey(v.timestamp); return k.endsWith(' 00:00:00') ? '' : k; };
+        if (!(aId && bId) && saved(a) && saved(a) === saved(b)) return true;
+        return isUnbilledVisit(a) && isUnbilledVisit(b) && Boolean(visitYmd(a)) && visitYmd(a) === visitYmd(b) &&
+            visitStatusPriority(a.visitStatus) === visitStatusPriority(b.visitStatus) && sameDoctor(a.doctorConsulted, b.doctorConsulted);
+    }
+
+    function mergeSameVisit(a, b) {
+        const keepB = isUnbilledVisit(a) !== isUnbilledVisit(b) ? isUnbilledVisit(a) : (!a.visitId && Boolean(b.visitId));
+        const main = keepB ? b : a, copy = keepB ? a : b;
+        // The copy whose date was moved away from the registration day holds the newer appointment date.
+        const registered = normalizeYmd(main.timestamp);
+        const date = main.visitId && !copy.visitId ? visitYmd(main)
+            : copy.visitId && !main.visitId ? visitYmd(copy)
+            : visitYmd(b) && visitYmd(b) !== registered ? visitYmd(b) : visitYmd(a);
+        const merged = { ...main, date: date || main.date, appointmentDate: date || main.appointmentDate, visitId: main.visitId || copy.visitId || '' };
+        ['chiefComplaint', 'diseaseHistory', 'doctorConsulted', 'medicalHistory', 'drugAllergies', 'treatment', 'timestamp'].forEach(f => {
+            if (!merged[f] && copy[f]) merged[f] = copy[f];
+        });
+        if (visitStatusPriority(copy.visitStatus) > visitStatusPriority(main.visitStatus)) merged.visitStatus = copy.visitStatus;
+        // Remembered so that finishing this visit also finishes its copies in the sheet.
+        const ids = [copy.visitId, ...(main.mergedVisitIds || []), ...(copy.mergedVisitIds || [])].filter(id => id && id !== merged.visitId);
+        if (ids.length) merged.mergedVisitIds = [...new Set(ids)];
+        return merged;
+    }
+
+    function mergeDuplicateVisits(visits) {
+        let list = visits, before;
+        do {
+            before = list.length;
+            list = list.reduce((out, v) => {
+                const at = out.findIndex(o => isSameVisit(o, v));
+                if (at < 0) out.push(v);
+                else out[at] = mergeSameVisit(out[at], v);
+                return out;
+            }, []);
+        } while (list.length < before);
+        // Copies without an ID, or already removed, of a visit the doctor has finished.
+        return list.filter(v => !(isUnbilledVisit(v) && list.some(w => w !== v && visitYmd(w) === visitYmd(v) && sameDoctor(w.doctorConsulted, v.doctorConsulted) &&
+            ((!v.visitId && visitStatusPriority(v.visitStatus) === 0 && (!isUnbilledVisit(w) || visitStatusPriority(w.visitStatus) > 0)) ||
+                (visitStatusPriority(v.visitStatus) === 3 && !isUnbilledVisit(w))))));
+    }
+
+    /** The waiting visit this patient already has with this doctor on this date, if any. */
+    function findPendingVisit({ opNumber = '', phone = '', fullName = '', date = '', doctor = '' } = {}) {
+        const ymd = normalizeYmd(date);
+        const pat = getCachedSnapshot().patients.find(p => samePatientIdentity(p, { opNumber, phone, fullName }));
+        return ((pat && pat.visits) || []).find(v => v.visitId && isUnbilledVisit(v) && visitStatusPriority(v.visitStatus) === 0 &&
+            visitYmd(v) === ymd && sameDoctor(v.doctorConsulted, doctor)) || null;
+    }
+
+    /** Closes the hidden copies of a visit that is being completed, billed, removed or moved. */
+    function closeDuplicateVisits({ visitId = '', opNumber = '', phone = '', fullName = '' } = {}) {
+        if (!visitId) return;
+        const pat = getCachedSnapshot().patients.find(p => samePatientIdentity(p, { opNumber, phone, fullName }));
+        const visit = ((pat && pat.visits) || []).find(v => v.visitId === visitId);
+        const ids = (visit && visit.mergedVisitIds) || [];
+        if (!ids.length) return;
+        const stored = readJsonStorage(STORAGE_KEYS.patients, []);
+        stored.forEach(p => {
+            if (!samePatientIdentity(p, { opNumber, phone, fullName }) || !Array.isArray(p.visits)) return;
+            p.visits = p.visits.filter(v => !ids.includes(v.visitId));
+            p.visits.forEach(v => { if (v.visitId === visitId) delete v.mergedVisitIds; });
+        });
+        writeJsonStorage(STORAGE_KEYS.patients, stored);
+        writeJsonStorage(STORAGE_KEYS.pendingIntakes, readJsonStorage(STORAGE_KEYS.pendingIntakes, []).filter(i => !i || !ids.includes(i.visitId)));
+        ids.forEach(id => {
+            const change = { visitId: id, opNumber, phone, fullName, visitDate: '', visitStatus: 'Removed' };
+            saveVisitStatusOverride(change);
+            queuePendingRegistration({ action: 'updatePatientVisitStatus', duplicateOnly: true, ...change });
+        });
+        flushPendingRegistrations().catch(() => {});
+    }
+
+    /** The booking registration makes by itself, as long as nobody has given it a real time. */
+    function isAutoBooking(a) {
+        return String(a.notes || '').includes('Scheduled via Registration') && /^10:00(:00)?( am)?$/i.test(String(a.time || '10:00').trim());
+    }
+
+    /**
+     * One card per patient, doctor and day. The booking made by hand is kept rather than the automatic 10:00 one, and the
+     * other bookings' IDs stay in duplicateIds. Cancelled and completed bookings are left alone.
+     */
+    function mergeDuplicateAppointments(list) {
+        const open = a => !/^(cancelled|canceled|completed)$/i.test(String(a.status || '').trim());
+        const auto = isAutoBooking;
+        const local = a => String(a.appointmentId || '').startsWith('APT-LOCAL-');
+        return (Array.isArray(list) ? list : []).reduce((out, a) => {
+            const at = !a || !open(a) ? -1 : out.findIndex(o => o && open(o) && normalizeYmd(o.date) === normalizeYmd(a.date) &&
+                sameDoctor(o.doctor, a.doctor) && samePatientIdentity(
+                    { fullName: o.patientName, phone: o.phone }, { fullName: a.patientName, phone: a.phone }));
+            if (at < 0) { out.push(a); return out; }
+            const o = out[at];
+            const keepNew = auto(o) !== auto(a) ? auto(o) : (local(o) && !local(a));
+            const main = keepNew ? a : o, copy = keepNew ? o : a;
+            const ids = [...(main.duplicateIds || []), ...(copy.duplicateIds || []), copy.appointmentId].filter(id => id && id !== main.appointmentId);
+            out[at] = { ...main, duplicateIds: [...new Set(ids)] };
+            return out;
+        }, []);
+    }
+
     function deduplicatePatientVisits(patients) {
         if (!Array.isArray(patients)) return;
         patients.forEach(p => {
             if (!p || !Array.isArray(p.visits) || p.visits.length <= 1) return;
+            p.visits = mergeDuplicateVisits(p.visits);
+            p.visitsCount = p.visits.length;
+            p.totalBilled = roundMoney(p.visits.reduce((s, v) => s + parseNum(v.totalAmount), 0));
             const billedVisits = p.visits.filter(v => parseNum(v.totalAmount) > 0 || !isPlaceholderInvKey(cleanInvKey(v.invoiceNo)));
             if (!billedVisits.length) return;
             const billedVisitIds = new Set(billedVisits.map(v => String(v.visitId || '').trim()).filter(Boolean));
@@ -1672,6 +1836,8 @@
         };
         const idx = list.findIndex(item => {
             if (entry.visitId && item.visitId && item.visitId === entry.visitId) return true;
+            // Two known visits, or a change without a date, must not replace what was saved for another visit.
+            if (entry.visitId && (item.visitId || !entry.visitDate)) return false;
             const itemInv = cleanInvKey(item.invoiceNo || '');
             if (entry.invoiceNo && !isPlaceholderInvKey(itemInv) && itemInv === cleanInvKey(entry.invoiceNo)) return true;
             return samePatientIdentity(item, entry) && (!entry.visitDate || !item.visitDate || item.visitDate === entry.visitDate);
@@ -1728,6 +1894,7 @@
         });
         if (!removed && (opNumber || phone || fullName)) {
             const matchIdx = next.findIndex(it =>
+                !(targetVid && it.visitId) &&
                 samePatientIdentity(it, { opNumber, phone, fullName }) &&
                 (!normDate || !it.date || it.date === normDate)
             );
@@ -2493,6 +2660,7 @@
 
             writeJsonStorage(STORAGE_KEYS.patients, merged.patients.slice(0, 300));
             writeJsonStorage(STORAGE_KEYS.invoices, merged.invoices.slice(0, 300));
+            mergedAppointments = mergeDuplicateAppointments(mergedAppointments);
             writeJsonStorage(STORAGE_KEYS.appointments, mergedAppointments.slice(0, 300));
 
             _lastSyncData = {
@@ -2532,7 +2700,7 @@
         return {
             patients: merged.patients,
             invoices: merged.invoices,
-            appointments: localAppointments
+            appointments: mergeDuplicateAppointments(localAppointments)
         };
     }
 
@@ -3029,6 +3197,7 @@ Thank you!
     async function completePatientTreatment(payload) {
         const invNo = payload.invoiceNo || newInvoiceNo();
         const visitStatus = payload.visitStatus || 'Invoice Generated';
+        closeDuplicateVisits(payload);
         const fullPayload = {
             ...payload,
             action: 'completePatientTreatment',
@@ -3217,6 +3386,7 @@ Thank you!
         visitIndex = -1,
         visitStatus = 'Completed'
     } = {}) {
+        closeDuplicateVisits({ visitId, opNumber, phone, fullName });
         const patients = readJsonStorage(STORAGE_KEYS.patients, []);
         const targetInvKey = cleanInvKey(invoiceNo);
         const normVisitDate = normalizeYmd(visitDate);
@@ -3453,6 +3623,7 @@ Thank you!
         const normAppt = normalizeYmd(appointmentDate);
         const normPrev = normalizeYmd(previousDate);
         if (!normAppt) return { ok: false, synced: false, appointmentDate: '' };
+        closeDuplicateVisits({ visitId, opNumber, phone, fullName });
 
         const patients = readJsonStorage(STORAGE_KEYS.patients, []);
         const targetInvKey = cleanInvKey(invoiceNo);
@@ -3743,6 +3914,13 @@ Thank you!
         fetchWithTimeout,
         syncAllFromCloud,
         getCachedSnapshot,
+        normalizePhone,
+        attachPhoneValidation,
+        PHONE_ERROR,
+        findPendingVisit,
+        mergeDuplicateAppointments,
+        isAutoBooking,
+        sameDoctor,
         getInvoiceItemRows,
         formatMoney,
         generatePrintableHtml,

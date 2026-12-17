@@ -51,6 +51,30 @@ class ApiService {
   /// Earlier website versions numbered invoices from a counter that restarted on each page load
   /// (INV-20261215-0002), so different patients share numbers. Real numbers never start with 0. A suffix derived
   /// from the patient separates them, identically here and in the website's clinic-core.js.
+  static const phoneError = 'Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9.';
+
+  /// The number to store, or '' when it is not a valid phone number. Accepts +91, 91 or 0 in front of an Indian mobile
+  /// number, and other countries only with + or 00. Must match normalizePhone in clinic-core.js.
+  static String normalizePhone(String raw) {
+    final s = raw.trim().replaceFirst(RegExp(r"^'"), '');
+    if (s.isEmpty || RegExp(r'[^\d+\s().-]').hasMatch(s) || s.lastIndexOf('+') > 0) return '';
+    var d = _digitsOnly(s);
+    final international = s.startsWith('+') || d.startsWith('00');
+    if (d.startsWith('00')) d = d.substring(2);
+    if (international && !d.startsWith('91')) return RegExp(r'^[1-9]\d{7,14}$').hasMatch(d) ? '+$d' : '';
+    if (d.length == 12 && d.startsWith('91')) {
+      d = d.substring(2);
+    } else if (d.length == 11 && d.startsWith('0')) {
+      d = d.substring(1);
+    }
+    return RegExp(r'^[6-9]\d{9}$').hasMatch(d) && !RegExp(r'^(\d)\1{9}$').hasMatch(d) ? d : '';
+  }
+
+  static bool sameDoctor(String a, String b) {
+    String key(String d) => d.replaceAll(RegExp(r'\s*\(.*?\)'), '').trim().toLowerCase();
+    return key(a).isEmpty || key(b).isEmpty || key(a) == key(b);
+  }
+
   static String distinctInvoiceNo(String invoiceNo, String name, String phone) {
     final raw = invoiceNo.trim();
     final n = name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -368,9 +392,11 @@ class ApiService {
     String fullName = '',
     String visitDate = '',
     String visitStatus = 'Completed',
+    bool duplicateOnly = false,
   }) async {
     return _postJsonToScript({
       'action': 'updatePatientVisitStatus',
+      if (duplicateOnly) 'duplicateOnly': true,
       'visitId': visitId,
       'invoiceNo': isPlaceholderInvoiceId(invoiceNo) ? '' : invoiceNo,
       'opNumber': opNumber,
@@ -1009,8 +1035,10 @@ class ApiService {
                 if (v is Map) {
                   final rawVDate = v['date']?.toString() ?? v['timestamp']?.toString() ?? latestVisit;
                   final vDate = normalizeYmd(rawVDate).isNotEmpty ? normalizeYmd(rawVDate) : latestVisit;
-                  final rawApptDate = (v['appointmentDate'] ?? v['lastVisitDate'] ?? vDate).toString();
-                  final vApptDate = normalizeYmd(rawApptDate).isNotEmpty ? normalizeYmd(rawApptDate) : vDate;
+                  // Older rows have no Appointment Date: the old backend kept it as the Last Visit Date.
+                  final vApptDate = [v['appointmentDate'], v['lastVisitDate'], vDate]
+                      .map((d) => normalizeYmd((d ?? '').toString()))
+                      .firstWhere((d) => d.isNotEmpty, orElse: () => vDate);
                   final vDoc = v['doctor']?.toString() ?? v['doctorConsulted']?.toString() ?? doctor;
                   final vTreatDesc = v['treatment']?.toString() ?? v['notes']?.toString() ?? v['diseaseHistory']?.toString() ?? diseaseHistory;
                   final vNotes = v['notes']?.toString() ?? vTreatDesc;
@@ -1267,6 +1295,7 @@ class ApiService {
             final colVisitId = _findCol(headers, ['visit id', 'visitid'], -1);
             final colVisitStatus = _findCol(headers, ['visit status', 'status'], -1);
             final colApptDate = _findCol(headers, ['appointment date', 'appt date'], -1);
+            final colLastVisit = _findCol(headers, ['last visit', 'lastvisit'], -1);
 
             final List<Patient> csvPatients = [];
             final startIdx = hasHeader ? 1 : 0;
@@ -1358,7 +1387,9 @@ class ApiService {
               }
 
               final normVisitDate = normalizeYmd(timestamp);
-              final rawApptCell = colApptDate >= 0 ? normalizeYmd(_safeCell(r, colApptDate)) : '';
+              // Older rows have no Appointment Date: the old backend kept it as the Last Visit Date.
+              var rawApptCell = colApptDate >= 0 ? normalizeYmd(_safeCell(r, colApptDate)) : '';
+              if (rawApptCell.isEmpty && colLastVisit >= 0) rawApptCell = normalizeYmd(_safeCell(r, colLastVisit));
               final visitDate = rawApptCell.isNotEmpty
                   ? rawApptCell
                   : (normVisitDate.isNotEmpty ? normVisitDate : timestamp.split(' ').first);

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
@@ -873,6 +874,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                   TextField(
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[\d+\s().-]')),
+                      LengthLimitingTextInputFormatter(18),
+                    ],
                     decoration: InputDecoration(
                       labelText: 'Phone Number *',
                       hintText: 'Type to suggest by phone...',
@@ -1127,8 +1132,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                       String? problem;
                       if (nameCtrl.text.trim().isEmpty) {
                         problem = 'Please enter the patient name.';
-                      } else if (phoneCtrl.text.replaceAll(RegExp(r'\D'), '').length < 10) {
-                        problem = 'Please enter a 10-digit phone number.';
+                      } else if (ApiService.normalizePhone(phoneCtrl.text).isEmpty) {
+                        problem = ApiService.phoneError;
                       } else if (reasonCtrl.text.trim().isEmpty) {
                         problem = 'Please enter the treatment or reason.';
                       } else if (manualTime && !ApiService.isTimeSlot(manualTimeSlotCtrl.text)) {
@@ -1152,7 +1157,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                       final apt = Appointment(
                         id: 'APT-LOCAL-${DateTime.now().microsecondsSinceEpoch}',
                         patientName: nameCtrl.text.trim(),
-                        phone: phoneCtrl.text.trim(),
+                        phone: ApiService.normalizePhone(phoneCtrl.text),
                         doctor: effectiveDoctor,
                         date: DateFormat('yyyy-MM-dd').format(date),
                         timeSlot: effectiveTimeSlot,
@@ -1161,6 +1166,16 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                         status: 'Upcoming',
                         opNumber: opCtrl.text.trim(),
                       );
+
+                      final booked = widget.storage.findExistingBooking(apt);
+                      if (booked != null) {
+                        setModalState(() {
+                          saving = false;
+                          formError = '${apt.patientName} already has an appointment with this doctor on ${apt.date} at '
+                              '${booked.timeSlot}. Use Reschedule to change it.';
+                        });
+                        return;
+                      }
 
                       await widget.storage.saveAppointment(apt);
 

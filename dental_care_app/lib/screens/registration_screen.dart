@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../models/patient.dart';
 import '../services/storage_service.dart';
@@ -604,7 +605,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     final selectedDateStr = _dateController.text.trim().isNotEmpty
         ? _dateController.text.trim()
         : DateFormat('yyyy-MM-dd').format(_selectedDate);
-    final visitId = 'VIS-${DateFormat('yyyyMMdd').format(now)}-${1000 + (now.millisecondsSinceEpoch % 9000)}';
+    var visitId = 'VIS-${DateFormat('yyyyMMdd').format(now)}-${1000 + (now.millisecondsSinceEpoch % 9000)}';
 
     final qDigits = _phoneController.text.replaceAll(RegExp(r'\D'), '');
     final q10 = qDigits.length >= 10 ? qDigits.substring(qDigits.length - 10) : '';
@@ -712,13 +713,34 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                 : 'Attending Doctor')
             : _doctor);
 
-    final complaintVal = isPatientOnly ? '' : _chiefComplaintController.text.trim();
+    var complaintVal = isPatientOnly ? '' : _chiefComplaintController.text.trim();
+
+    // Already waiting for this doctor on this date: update that visit instead of adding a second card.
+    final waitingVisit = widget.storage.findPendingVisit(
+      Patient(
+        id: '',
+        opNumber: opNumber,
+        name: _nameController.text.trim(),
+        phone: ApiService.normalizePhone(_phoneController.text),
+        gender: '',
+        doctor: '',
+        registrationDate: '',
+      ),
+      date: selectedDateStr,
+      doctor: effectiveDoctor,
+    );
+    if (waitingVisit != null) {
+      visitId = waitingVisit.visitId;
+      if (complaintVal.isEmpty) complaintVal = waitingVisit.chiefComplaint;
+    }
 
     final newVisit = VisitRecord(
       visitId: visitId,
       date: selectedDateStr,
       appointmentDate: selectedDateStr,
-      timestamp: DateFormat('yyyy-MM-dd HH:mm:ss').format(now),
+      timestamp: waitingVisit != null && waitingVisit.timestamp.isNotEmpty
+          ? waitingVisit.timestamp
+          : DateFormat('yyyy-MM-dd HH:mm:ss').format(now),
       doctor: effectiveDoctor,
       notes: complaintVal,
       chiefComplaint: complaintVal,
@@ -746,7 +768,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       id: patientId,
       opNumber: opNumber,
       name: _nameController.text.trim(),
-      phone: _phoneController.text.trim(),
+      phone: ApiService.normalizePhone(_phoneController.text),
       email: _emailController.text.trim(),
       age: int.tryParse(_ageController.text.trim()) ?? 0,
       gender: effectiveGender,
@@ -837,7 +859,9 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    wasRevisit ? 'Revisit Details Saved!' : 'Patient Details Saved!',
+                    waitingVisit != null
+                        ? 'Already Waiting – Visit Updated'
+                        : wasRevisit ? 'Revisit Details Saved!' : 'Patient Details Saved!',
                     style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -1420,7 +1444,12 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                           prefixIcon: Icon(Icons.phone_android, size: 20),
                           hintText: 'Enter 10-digit phone number',
                         ),
-                        validator: (v) => (v == null || v.replaceAll(RegExp(r'\D'), '').length < 10) ? 'Enter valid 10-digit phone' : null,
+                        validator: (v) => ApiService.normalizePhone(v ?? '').isEmpty ? ApiService.phoneError : null,
+                        autovalidateMode: AutovalidateMode.onUnfocus,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(RegExp(r'[\d+\s().-]')),
+                          LengthLimitingTextInputFormatter(18),
+                        ],
                         onChanged: _onPhoneChanged,
                       ),
                       const SizedBox(height: 14),

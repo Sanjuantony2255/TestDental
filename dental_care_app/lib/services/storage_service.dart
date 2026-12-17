@@ -134,6 +134,7 @@ class StorageService extends ChangeNotifier {
       await _applySavedAppointmentDateOverrides(_patients);
       await _applySavedPaymentDetailsOverrides(_patients, _invoices);
       _deduplicatePatientVisits(_patients);
+      _deduplicateAppointments();
       _sortRecordsNewestFirst();
     } catch (e) {
       _patients.clear();
@@ -157,10 +158,190 @@ class StorageService extends ChangeNotifier {
     return exact >= 0 ? exact : list.indexWhere((p) => ApiService.samePatientRecord(p, patient));
   }
 
+  static String _visitYmd(VisitRecord v) =>
+      ApiService.normalizeYmd(v.appointmentDate.isNotEmpty ? v.appointmentDate : (v.date.isNotEmpty ? v.date : v.timestamp));
+  static bool _isUnbilled(VisitRecord v) => v.amount <= 0 && ApiService.isPlaceholderInvoiceId(v.invoiceId);
+
+  /// True when two records describe one visit: the old backend saved every change as another row with the same
+  /// registration time, and one patient can be registered twice for the same doctor and day.
+  /// Must match isSameVisit in clinic-core.js.
+  static bool _isSameVisit(VisitRecord a, VisitRecord b) {
+    if (!_isUnbilled(a) && !_isUnbilled(b)) return false;
+    if (a.visitId.isNotEmpty && a.visitId == b.visitId) return true;
+    String saved(VisitRecord v) {
+      final key = ApiService.sortableTimestamp(v.timestamp);
+      return key.endsWith(' 00:00:00') ? '' : key;
+    }
+
+    if ((a.visitId.isEmpty || b.visitId.isEmpty) && saved(a).isNotEmpty && saved(a) == saved(b)) return true;
+    return _isUnbilled(a) &&
+        _isUnbilled(b) &&
+        _visitYmd(a).isNotEmpty &&
+        _visitYmd(a) == _visitYmd(b) &&
+        ApiService.visitStatusPriority(a.status) == ApiService.visitStatusPriority(b.status) &&
+        ApiService.sameDoctor(a.doctor, b.doctor);
+  }
+
+  static VisitRecord _mergeSameVisit(VisitRecord a, VisitRecord b) {
+    final keepB = _isUnbilled(a) != _isUnbilled(b) ? _isUnbilled(a) : (a.visitId.isEmpty && b.visitId.isNotEmpty);
+    final main = keepB ? b : a, copy = keepB ? a : b;
+    // The copy whose date was moved away from the registration day holds the newer appointment date.
+    final registered = ApiService.normalizeYmd(main.timestamp);
+    final date = main.visitId.isNotEmpty && copy.visitId.isEmpty
+        ? _visitYmd(main)
+        : copy.visitId.isNotEmpty && main.visitId.isEmpty
+            ? _visitYmd(copy)
+            : (_visitYmd(b).isNotEmpty && _visitYmd(b) != registered ? _visitYmd(b) : _visitYmd(a));
+    final id = main.visitId.isNotEmpty ? main.visitId : copy.visitId;
+    String either(String x, String y) => x.trim().isNotEmpty ? x : y;
+    return main.copyWith(
+      visitId: id,
+      appointmentDate: date.isNotEmpty ? date : main.appointmentDate,
+      timestamp: either(main.timestamp, copy.timestamp),
+      doctor: either(main.doctor, copy.doctor),
+      notes: either(main.notes, copy.notes),
+      chiefComplaint: either(main.chiefComplaint, copy.chiefComplaint),
+      treatment: either(main.treatment, copy.treatment),
+      status: ApiService.visitStatusPriority(copy.status) > ApiService.visitStatusPriority(main.status) ? copy.status : main.status,
+      // Remembered so that finishing this visit also finishes its copies in the sheet.
+      mergedVisitIds: {copy.visitId, ...main.mergedVisitIds, ...copy.mergedVisitIds}.where((i) => i.isNotEmpty && i != id).toList(),
+    );
+  }
+
+  static List<VisitRecord> _mergeDuplicateVisits(List<VisitRecord> visits) {
+    var list = visits;
+    int before;
+    do {
+      before = list.length;
+      final out = <VisitRecord>[];
+      for (final v in list) {
+        final at = out.indexWhere((o) => _isSameVisit(o, v));
+        if (at < 0) {
+          out.add(v);
+        } else {
+          out[at] = _mergeSameVisit(out[at], v);
+        }
+      }
+      list = out;
+    } while (list.length < before);
+    int rank(VisitRecord v) => ApiService.visitStatusPriority(v.status);
+    // Copies without an ID, or already removed, of a visit the doctor has finished.
+    return list
+        .where((v) => !(_isUnbilled(v) &&
+            list.any((w) =>
+                !identical(w, v) &&
+                _visitYmd(w) == _visitYmd(v) &&
+                ApiService.sameDoctor(w.doctor, v.doctor) &&
+                ((v.visitId.isEmpty && rank(v) == 0 && (!_isUnbilled(w) || rank(w) > 0)) || (rank(v) == 3 && !_isUnbilled(w))))))
+        .toList();
+  }
+
+  /// The waiting visit this patient already has with this doctor on this date, if any.
+  VisitRecord? findPendingVisit(Patient patient, {required String date, required String doctor}) {
+    final at = _indexOfPatient(patient);
+    if (at < 0) return null;
+    final ymd = ApiService.normalizeYmd(date);
+    return _patients[at]
+        .visits
+        .where((v) =>
+            v.visitId.isNotEmpty &&
+            _isUnbilled(v) &&
+            ApiService.visitStatusPriority(v.status) == 0 &&
+            _visitYmd(v) == ymd &&
+            ApiService.sameDoctor(v.doctor, doctor))
+        .firstOrNull;
+  }
+
+  /// Closes the hidden copies of a visit that is being completed, billed, removed or moved.
+  Future<void> _closeDuplicateVisits(Patient patient, String visitId) async {
+    final at = visitId.isEmpty ? -1 : _indexOfPatient(patient);
+    if (at < 0) return;
+    final visits = _patients[at].visits;
+    final vIdx = visits.indexWhere((v) => v.visitId == visitId);
+    if (vIdx < 0 || visits[vIdx].mergedVisitIds.isEmpty) return;
+    final ids = visits[vIdx].mergedVisitIds;
+    visits[vIdx] = visits[vIdx].copyWith(mergedVisitIds: const []);
+    visits.removeWhere((v) => ids.contains(v.visitId));
+    for (final id in ids) {
+      await _saveVisitStatusOverride(patient: patient, visitId: id, status: 'Removed');
+      await _removePendingIntakeVisit(patient: patient, visitId: id);
+      await queuePendingRegistration(patient, null,
+          action: 'updatePatientVisitStatus', visitId: id, visitStatus: 'Removed', duplicateOnly: true);
+    }
+  }
+
+  static bool _isOpenAppointment(Appointment a) => a.status != 'Cancelled' && a.status != 'Completed';
+  /// The booking registration makes by itself, as long as nobody has given it a real time.
+  static bool _isAutoBooking(Appointment a) =>
+      a.notes.contains('Scheduled via Registration') && ApiService.normalizeTimeSlot(a.timeSlot) == '10:00';
+
+  static bool _isSameBooking(Appointment a, Appointment b) =>
+      _isOpenAppointment(a) &&
+      _isOpenAppointment(b) &&
+      ApiService.normalizeYmd(a.date) == ApiService.normalizeYmd(b.date) &&
+      ApiService.sameDoctor(a.doctor, b.doctor) &&
+      ApiService.samePatientIdentity(
+        Patient(id: '', opNumber: '', name: a.patientName, phone: a.phone, gender: '', doctor: '', registrationDate: ''),
+        name: b.patientName,
+        phone: b.phone,
+      );
+
+  /// One card per patient, doctor and day. The booking made by hand is kept rather than the automatic 10:00 one.
+  static List<Appointment> mergeDuplicateAppointments(List<Appointment> list) {
+    final out = <Appointment>[];
+    for (final a in list) {
+      final at = out.indexWhere((o) => _isSameBooking(o, a));
+      if (at < 0) {
+        out.add(a);
+        continue;
+      }
+      final o = out[at];
+      final keepNew = _isAutoBooking(o) != _isAutoBooking(a)
+          ? _isAutoBooking(o)
+          : (o.id.startsWith('APT-LOCAL-') && !a.id.startsWith('APT-LOCAL-'));
+      final main = keepNew ? a : o, copy = keepNew ? o : a;
+      out[at] = main.copyWith(
+        duplicateIds: {...main.duplicateIds, ...copy.duplicateIds, copy.id}.where((i) => i.isNotEmpty && i != main.id).toList(),
+      );
+    }
+    return out;
+  }
+
+  void _deduplicateAppointments() {
+    final merged = mergeDuplicateAppointments(_appointments);
+    if (merged.length == _appointments.length) return;
+    _appointments
+      ..clear()
+      ..addAll(merged);
+  }
+
+  /// An open booking of this patient with the same doctor on the same date. The automatic 10:00 booking made at
+  /// registration does not count: it may still be given a real time.
+  Appointment? findExistingBooking(Appointment apt) =>
+      _appointments.where((a) => a.id != apt.id && !_isAutoBooking(a) && _isSameBooking(a, apt)).firstOrNull;
+
+  Future<void> _closeDuplicateAppointments(int idx) async {
+    final ids = _appointments[idx].duplicateIds;
+    if (ids.isEmpty) return;
+    _appointments[idx] = _appointments[idx].copyWith(duplicateIds: const []);
+    for (final id in ids) {
+      await _queueAppointment({'type': 'status', 'id': id, 'status': 'Cancelled'});
+    }
+  }
+
   void _deduplicatePatientVisits(List<Patient> targetPatients) {
     for (int pIdx = 0; pIdx < targetPatients.length; pIdx++) {
-      final pat = targetPatients[pIdx];
+      var pat = targetPatients[pIdx];
       if (pat.visits.length <= 1) continue;
+      final merged = _mergeDuplicateVisits(pat.visits);
+      if (merged.length != pat.visits.length) {
+        pat = pat.copyWith(
+          visits: merged,
+          totalVisits: merged.length,
+          totalBilled: merged.fold<double>(0.0, (s, v) => s + v.amount),
+        );
+        targetPatients[pIdx] = pat;
+      }
       final billedVisits = pat.visits.where((v) => v.amount > 0 || !ApiService.isPlaceholderInvoiceId(v.invoiceId)).toList();
       if (billedVisits.isEmpty) continue;
 
@@ -260,6 +441,7 @@ class StorageService extends ChangeNotifier {
             opNumber: (pMap['opNumber'] ?? '').toString(),
           );
           final iDate = (item['visitDate'] ?? '').toString().trim();
+          if (targetVid.isNotEmpty && (item['visitId'] ?? '').toString().trim().isNotEmpty) return false;
           return samePat && (targetDate.isEmpty || iDate.isEmpty || iDate == targetDate);
         });
         if (idx >= 0) {
@@ -428,6 +610,8 @@ class StorageService extends ChangeNotifier {
       list.removeWhere((item) {
         final iVid = (item['visitId'] ?? '').toString().trim();
         if (visitId.trim().isNotEmpty && iVid.isNotEmpty && iVid == visitId.trim()) return true;
+        // Two known visits, or a change without a date, must not replace what was saved for another visit.
+        if (visitId.trim().isNotEmpty && (iVid.isNotEmpty || normDate.isEmpty)) return false;
         final iInv = (item['invoiceId'] ?? '').toString().trim();
         if (cleanInv.isNotEmpty && iInv.isNotEmpty && iInv.toLowerCase() == cleanInv.toLowerCase()) return true;
         final iDate = (item['visitDate'] ?? '').toString().trim();
@@ -1139,6 +1323,7 @@ class StorageService extends ChangeNotifier {
     String appointmentDate = '',
     String chiefComplaint = '',
     bool includeMedical = true,
+    bool duplicateOnly = false,
   }) async {
     String keyOf(Map<String, dynamic> e) {
       final action = e['action'] ?? 'patientRegistration';
@@ -1162,6 +1347,7 @@ class StorageService extends ChangeNotifier {
       'appointmentDate': appointmentDate,
       'chiefComplaint': chiefComplaint,
       'includeMedical': includeMedical,
+      if (duplicateOnly) 'duplicateOnly': true,
       'patient': patient.toJson(),
       if (invoice != null) 'invoice': invoice.toJson(),
     };
@@ -1275,6 +1461,7 @@ class StorageService extends ChangeNotifier {
           fullName: p.name,
           visitDate: text('visitDate'),
           visitStatus: vStatus.isNotEmpty ? vStatus : 'Completed',
+          duplicateOnly: item['duplicateOnly'] == true,
         );
       case 'updatePatientAppointmentDate':
         return ApiService.updatePatientAppointmentDateOnline(
@@ -1584,6 +1771,7 @@ class StorageService extends ChangeNotifier {
           _appointments.add(ca.copyWith(opNumber: aptOp));
         }
         _appointments.insertAll(0, waiting);
+        _deduplicateAppointments();
       }
 
       final mergedInvoices = invoicesCloudOk
@@ -1998,6 +2186,7 @@ class StorageService extends ChangeNotifier {
   Future<void> updateAppointmentStatus(String id, String newStatus) async {
     final idx = _appointments.indexWhere((a) => a.id == id);
     if (idx < 0) return;
+    await _closeDuplicateAppointments(idx);
     _appointments[idx] = _appointments[idx].copyWith(status: newStatus);
     await _persist();
     notifyListeners();
@@ -2007,6 +2196,7 @@ class StorageService extends ChangeNotifier {
   Future<void> rescheduleAppointment(String id, String newDate, String newTime, String doctor, String notes) async {
     final idx = _appointments.indexWhere((a) => a.id == id);
     if (idx < 0) return;
+    await _closeDuplicateAppointments(idx);
     final apt = _appointments[idx];
     final time = ApiService.normalizeTimeSlot(newTime);
     final closed = apt.status == 'Cancelled' || apt.status == 'Completed';
@@ -2333,6 +2523,7 @@ class StorageService extends ChangeNotifier {
               ?.visitId ??
           '';
     }
+    await _closeDuplicateVisits(billed, visitId);
     await saveInvoice(
       invoice,
       visitId: visitId,
@@ -2481,6 +2672,7 @@ class StorageService extends ChangeNotifier {
     int visitIndex = -1,
     String status = 'Completed',
   }) async {
+    await _closeDuplicateVisits(patient, visitId);
     final normDate = ApiService.normalizeYmd(visitDate);
     final pIdx = _indexOfPatient(patient);
     if (pIdx >= 0) {
@@ -2569,6 +2761,7 @@ class StorageService extends ChangeNotifier {
   }) async {
     final normApptDate = ApiService.normalizeYmd(appointmentDate);
     if (normApptDate.isEmpty) return false;
+    await _closeDuplicateVisits(patient, visitId);
     final normPrevDate = ApiService.normalizeYmd(previousDate);
 
     final pIdx = _indexOfPatient(patient);

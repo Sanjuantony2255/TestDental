@@ -294,10 +294,21 @@ document.addEventListener('DOMContentLoaded', () => {
             importPreviewBox.textContent = 'No valid patient rows found. Ensure each row has a Name or Phone Number.';
             return;
         }
+        const badPhones = parsedImportList.filter(p => p.phone && !C.normalizePhone(p.phone));
+        parsedImportList = parsedImportList.filter(p => !badPhones.includes(p)).map(p => ({ ...p, phone: C.normalizePhone(p.phone) }));
+        const skipped = badPhones.length
+            ? ` ${badPhones.length} row(s) will be skipped because the phone number is not valid: ${badPhones.slice(0, 4).map(p => p.fullName || p.phone).join(', ')}${badPhones.length > 4 ? ' ...' : ''}.`
+            : '';
+        if (parsedImportList.length === 0) {
+            importPreviewBox.style.background = '#fef2f2';
+            importPreviewBox.style.color = '#b91c1c';
+            importPreviewBox.textContent = `Nothing to import.${skipped}`;
+            return;
+        }
         const previewNames = parsedImportList.slice(0, 4).map(p => `${p.fullName || 'Patient'} (${p.opNumber || 'Auto OP'})`).join(', ');
         importPreviewBox.style.background = '#f0fdf4';
         importPreviewBox.style.color = '#166534';
-        importPreviewBox.textContent = `✓ Ready to import ${parsedImportList.length} patient(s): ${previewNames}${parsedImportList.length > 4 ? ' ...' : ''}`;
+        importPreviewBox.textContent = `✓ Ready to import ${parsedImportList.length} patient(s): ${previewNames}${parsedImportList.length > 4 ? ' ...' : ''}.${skipped}`;
     }
 
     function openImportModal() {

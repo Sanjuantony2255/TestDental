@@ -152,3 +152,104 @@ test('redeploying on the old sheet adds columns and header once and loses nothin
     assert.equal(snap.patients.find(p => p.fullName === 'Asha Nair').visits.reduce((s, v) => s + v.balanceRemaining, 0), 0);
     assert.equal(cloud.sheets.Patients.rows.length, 4);
 });
+
+// --- Duplicate cards ---
+const DOC = 'Dr. Jeswin Jose BDS';
+const reg = (over = {}) => ({
+    action: 'patientRegistration', staffIntakeOnly: true, skipInvoice: true, visitStatus: 'Pending', fullName: 'Asha Nair', phone: '9876501234',
+    opNumber: 'OP-7', doctorConsulted: DOC, totalAmount: 0, invoiceNo: '', visitId: 'V1', timestamp: '2099-01-17 17:20:26', date: '2099-01-17',
+    appointmentDate: '2099-01-17', lastVisitDate: '2099-01-17', ...over
+});
+const waiting = snap => snap.patients.flatMap(p => p.visits).filter(v => v.visitStatus === 'Pending');
+const sync = device => device.syncAllFromCloud({ force: true });
+
+test('a date change the old backend stored as a second row shows as one card on the new date', async () => {
+    const cloud = new FakeCloud({ legacy: true });
+    cloud.post(reg());
+    cloud.post(reg({ lastVisitDate: '2099-01-25', doctorConsulted: DOC + ' (Doctor)' }));
+    const own = cloud.device(); // the device that registered the visit still has its own copy
+    own.savePendingIntakeVisit ? own.savePendingIntakeVisit(reg()) : own.upsertLocalPatient(reg(), null);
+    await own.updatePatientAppointmentDate({ visitId: 'V1', fullName: 'Asha Nair', phone: '9876501234', opNumber: 'OP-7', previousDate: '2099-01-17', appointmentDate: '2099-01-25' });
+    for (const device of [own, cloud.device()]) {
+        const cards = waiting(await sync(device));
+        assert.deepEqual(Array.from(cards, v => v.appointmentDate), ['2099-01-25']);
+        assert.equal(waiting(device.getCachedSnapshot()).length, 1);
+        await device.updatePatientVisitStatus({ visitId: cards[0].visitId, fullName: 'Asha Nair', phone: '9876501234', opNumber: 'OP-7', visitDate: '2099-01-25', visitStatus: 'Completed' });
+        assert.equal(waiting(await sync(device)).length, 0, 'the copy does not come back');
+    }
+});
+
+test('two registrations for the same doctor and day show once, and closing the card closes both rows', async () => {
+    for (const finish of ['Completed', 'bill', 'move']) {
+        const cloud = new FakeCloud({ legacy: false });
+        cloud.post(reg());
+        cloud.post(reg({ visitId: 'V2', timestamp: '2099-01-17 18:00:00' }));
+        const device = cloud.device();
+        const cards = waiting(await sync(device));
+        assert.equal(cards.length, 1);
+        const who = { visitId: cards[0].visitId, fullName: 'Asha Nair', phone: '9876501234', opNumber: 'OP-7' };
+        if (finish === 'bill') await device.completePatientTreatment({ ...reg(), ...who, staffIntakeOnly: false, skipInvoice: false, visitStatus: 'Invoice Generated', treatment: 'RCT', treatmentCharge: 900, totalAmount: 900, paymentMode: 'Cash' });
+        else if (finish === 'move') await device.updatePatientAppointmentDate({ ...who, previousDate: '2099-01-17', appointmentDate: '2099-01-20' });
+        else await device.updatePatientVisitStatus({ ...who, visitDate: '2099-01-17', visitStatus: 'Completed' });
+        await sync(device);
+        for (const d of [device, cloud.device()]) {
+            const snap = await sync(d);
+            assert.equal(waiting(snap).length, finish === 'move' ? 1 : 0, finish);
+            if (finish === 'bill') assert.deepEqual(Array.from(snap.patients[0].visits, v => [v.totalAmount, v.visitStatus].join()), ['900,Invoice Generated']);
+        }
+        assert.equal(cloud.sheets.Patients.rows.length, 3, 'no rows added');
+    }
+});
+
+test('different doctors, dates and patients keep their own cards', async () => {
+    const cloud = new FakeCloud({ legacy: false });
+    cloud.post(reg());
+    cloud.post(reg({ visitId: 'V2', timestamp: '2099-01-17 18:00:00', doctorConsulted: 'Dr. Other' }));
+    cloud.post(reg({ visitId: 'V3', timestamp: '2099-01-18 18:00:00', appointmentDate: '2099-01-18', lastVisitDate: '2099-01-18', date: '2099-01-18' }));
+    cloud.post(reg({ visitId: 'V4', timestamp: '2099-01-17 18:00:00', fullName: 'Ravi Nair', opNumber: 'OP-8' }));
+    assert.equal(waiting(await sync(cloud.device())).length, 4);
+});
+
+test('a visit registered again while waiting is found, and the sheet row takes the new details', async () => {
+    const cloud = new FakeCloud({ legacy: false });
+    cloud.post(reg());
+    const device = cloud.device();
+    await sync(device);
+    const find = over => device.findPendingVisit({ fullName: 'Asha Nair', phone: '9876501234', date: '2099-01-17', doctor: DOC, ...over });
+    assert.equal(find().visitId, 'V1');
+    assert.equal(find({ date: '2099-01-18' }), null);
+    assert.equal(find({ doctor: 'Dr. Other' }), null);
+    cloud.post(reg({ chiefComplaint: 'Tooth pain' }));
+    assert.equal(cloud.sheets.Patients.rows.length, 2);
+    assert.equal(waiting(await sync(cloud.device()))[0].chiefComplaint, 'Tooth pain');
+});
+
+test('appointments: one card per patient, doctor and day', () => {
+    const device = new FakeCloud({ legacy: false }).device();
+    const apt = (appointmentId, over = {}) => ({ appointmentId, patientName: 'Asha Nair', phone: '9876501234', date: '2099-01-17', time: '10:00', doctor: DOC, status: 'Scheduled', notes: '', ...over });
+    const list = device.mergeDuplicateAppointments([
+        apt('A1', { notes: 'Scheduled via Registration (VisitRef:V1)' }), apt('A2', { time: '15:30', doctor: DOC + ' (Doctor)' }),
+        apt('A3', { doctor: 'Dr. Other' }), apt('A4', { date: '2099-01-18' }), apt('A5', { patientName: 'Ravi Nair' }), apt('A6', { status: 'Cancelled' })
+    ]);
+    assert.deepEqual(Array.from(list, a => a.appointmentId), ['A2', 'A3', 'A4', 'A5', 'A6']);
+    assert.equal(list[0].time, '15:30');
+    assert.deepEqual(Array.from(list[0].duplicateIds), ['A1']);
+});
+
+test('booking: same doctor updates the booking, another doctor gets a separate one', () => {
+    const cloud = new FakeCloud({ legacy: false });
+    const book = (doctor, time) => cloud.post({ action: 'addAppointment', patientName: 'Asha Nair', phone: '9876501234', date: '2099-01-17', time, doctor, reason: 'RCT' }).appointment;
+    const first = book(DOC, '10:00');
+    assert.equal(book(DOC + ' (Doctor)', '11:00').appointmentId, first.appointmentId);
+    assert.notEqual(book('Dr. Other', '12:00').appointmentId, first.appointmentId);
+    assert.equal(cloud.sheets.Appointments.rows.length, 3);
+});
+
+test('phone numbers (same cases in app_regression_test.dart)', () => {
+    const device = new FakeCloud({ legacy: false }).device();
+    for (const [raw, want] of [['9876501234', '9876501234'], ['+91 98765 01234', '9876501234'], ['919876501234', '9876501234'], ['09876501234', '9876501234'],
+        ['98765-01234', '9876501234'], ['+971 50 123 4567', '+971501234567'], ['0097150 1234567', '+971501234567'], ['', ''], ['987650123', ''], ['98765012345', ''],
+        ['5876501234', ''], ['9999999999', ''], ['98765abc34', ''], ['98+76501234', ''], ['+91 12345 67890', '']]) {
+        assert.equal(device.normalizePhone(raw), want, raw);
+    }
+});

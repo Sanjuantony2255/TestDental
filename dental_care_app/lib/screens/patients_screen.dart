@@ -1184,8 +1184,19 @@ class _PatientsScreenState extends State<PatientsScreen> {
         builder: (ctx, setModalState) {
           void refreshPreview() {
             setModalState(() {
-              previewList = ApiService.parsePatientsImportText(textCtrl.text);
-              statusMsg = null;
+              final parsed = ApiService.parsePatientsImportText(textCtrl.text);
+              bool badPhone(Map<String, dynamic> p) =>
+                  p['phone'].toString().isNotEmpty && ApiService.normalizePhone(p['phone'].toString()).isEmpty;
+              final skipped = parsed.where(badPhone).toList();
+              previewList = [
+                for (final p in parsed)
+                  if (!badPhone(p)) {...p, 'phone': ApiService.normalizePhone(p['phone'].toString())},
+              ];
+              statusMsg = skipped.isEmpty
+                  ? null
+                  : '${skipped.length} row(s) will be skipped because the phone number is not valid: '
+                      '${skipped.take(4).map((p) => p['fullName'].toString().isNotEmpty ? p['fullName'] : p['phone']).join(', ')}'
+                      '${skipped.length > 4 ? ' ...' : ''}';
             });
           }
 

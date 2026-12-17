@@ -1116,6 +1116,14 @@ function handlePatientRegistration(ss, data) {
       data.visitStatus = visitStatus;
       return handleCompletePatientTreatment(ss, data);
     }
+    // Registered again while still waiting: take over the details that were filled in this time.
+    var intakePatch = {};
+    ['chiefComplaint', 'medicalHistory', 'drugAllergies', 'doctorConsulted'].forEach(function(f) {
+      var v = (data[f] || '').toString().trim();
+      if (v) intakePatch[f] = v;
+    });
+    if (intakePatch.chiefComplaint) intakePatch.diseaseHistory = intakePatch.chiefComplaint;
+    updateVisitRowInSheets(ss, { visitId: visitId, fullName: data.fullName || data.name || '', exactOnly: true, pendingOnly: true }, intakePatch);
     return createJsonResponse({
       status: 'success',
       message: 'Patient intake saved for doctor!',
@@ -1393,8 +1401,11 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
       }
     }
 
+    if (matchInfo.pendingOnly && foundRowIdx !== -1 && colStatus >= 0 &&
+        formatCellValue(rows[foundRowIdx - 1][colStatus]).toLowerCase().trim() !== 'pending') foundRowIdx = -1;
+
     // Pass 2: fallback to matching patient row (prefer unbilled Pending / Appointment-Date-matched / Active rows over already Completed/Removed)
-    if (foundRowIdx === -1) {
+    if (foundRowIdx === -1 && !matchInfo.exactOnly) {
       var bestUnbilledIdx = -1;
       var bestActiveIdx = -1;
       var bestFallbackIdx = -1;
@@ -1758,7 +1769,9 @@ function handleUpdatePatientVisitStatus(ss, data) {
       opNumber: data.opNumber || '',
       phone: data.phone || '',
       fullName: data.fullName || data.patientName || data.name || '',
-      visitDate: data.visitDate || data.date || ''
+      visitDate: data.visitDate || data.date || '',
+      // A hidden copy is being closed: never touch any other visit of this patient.
+      exactOnly: data.duplicateOnly === true || data.duplicateOnly === 'true'
     },
     {
       visitStatus: visitStatus
@@ -2021,7 +2034,10 @@ function handleAddAppointment(ss, data) {
     var erNameClean = formatCellValue(erRow[1]).toLowerCase().replace(/\s+/g, ' ').trim();
     var samePatient = (targetPhone10 && erPhone10 && targetPhone10 === erPhone10 && (!targetNameClean || !erNameClean || targetNameClean === erNameClean)) ||
       (!targetPhone10 && targetNameClean && erNameClean === targetNameClean);
-    if (samePatient && erDate === dateStr) {
+    // Another doctor on the same day is a separate booking.
+    var docKey = function(d) { return formatCellValue(d).replace(/\s*\(.*?\)/g, '').trim().toLowerCase(); };
+    var otherDoctor = !isAutoBooking && docKey(doctor) && docKey(erRow[6]) && docKey(doctor) !== docKey(erRow[6]);
+    if (samePatient && erDate === dateStr && !otherDoctor) {
       var existingAptId = formatCellValue(erRow[0]);
       var erDoctor = formatCellValue(erRow[6]);
       var erReason = formatCellValue(erRow[7]);

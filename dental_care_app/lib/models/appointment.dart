@@ -10,6 +10,9 @@ class Appointment {
   String status; // 'Upcoming', 'Completed', 'Cancelled'
   String notes;
 
+  /// Other bookings of the same patient, doctor and day, hidden behind this one.
+  final List<String> duplicateIds;
+
   Appointment({
     required this.id,
     this.opNumber = '',
@@ -21,6 +24,7 @@ class Appointment {
     this.reason = 'Regular Checkup & Consultation',
     this.status = 'Upcoming',
     this.notes = '',
+    this.duplicateIds = const [],
   });
 
   Appointment copyWith({
@@ -31,6 +35,7 @@ class Appointment {
     String? timeSlot,
     String? status,
     String? notes,
+    List<String>? duplicateIds,
   }) => Appointment(
     id: id ?? this.id,
     opNumber: opNumber ?? this.opNumber,
@@ -42,6 +47,7 @@ class Appointment {
     reason: reason,
     status: status ?? this.status,
     notes: notes ?? this.notes,
+    duplicateIds: duplicateIds ?? this.duplicateIds,
   );
 
   Map<String, dynamic> toJson() => {
@@ -55,6 +61,7 @@ class Appointment {
     'reason': reason,
     'status': status,
     'notes': notes,
+    if (duplicateIds.isNotEmpty) 'duplicateIds': duplicateIds,
   };
 
   factory Appointment.fromJson(Map<String, dynamic> json) => Appointment(
@@ -68,5 +75,6 @@ class Appointment {
     reason: json['reason'] ?? 'Dental Consultation',
     status: json['status'] ?? 'Upcoming',
     notes: json['notes'] ?? '',
+    duplicateIds: [for (final id in (json['duplicateIds'] as List? ?? const [])) id.toString()],
   );
 }

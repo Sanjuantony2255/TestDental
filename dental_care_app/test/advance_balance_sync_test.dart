@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:dental_care_app/models/appointment.dart';
 import 'package:dental_care_app/models/invoice.dart';
 import 'package:dental_care_app/models/patient.dart';
 import 'package:dental_care_app/services/api_service.dart';
@@ -178,5 +179,107 @@ void main() {
         : http.Response('', 500));
     final data = await http.runWithClient(ApiService.fetchCloudData, () => client);
     expect((data['appointments'] as List).map((a) => a.patientName), ['Vidya Phone', 'Second']);
+  });
+
+  group('duplicate cards', () {
+    const row = '"OP-7","2099-01-17 17:20:26","Asha Nair","9876501234","","30 yrs","Female","","","LAST","DOC","0","0","0","0","Cash","",""';
+    String visit(String date, [String doctor = 'Dr. Jeswin Jose BDS']) => row.replaceFirst('LAST', date).replaceFirst('DOC', doctor);
+    List<VisitRecord> waiting(StorageService s) =>
+        s.patients.expand((p) => p.visits).where((v) => v.status == 'Pending').toList();
+    Patient asha(String visitId, {String doctor = 'Dr. Jeswin Jose BDS', String time = '17:20:26'}) => Patient(
+          id: 'PAT-OP-7',
+          opNumber: 'OP-7',
+          name: 'Asha Nair',
+          phone: '9876501234',
+          gender: 'Female',
+          doctor: doctor,
+          registrationDate: '2099-01-17',
+          visits: [
+            VisitRecord(
+                visitId: visitId, date: '2099-01-17', timestamp: '2099-01-17 $time', doctor: doctor, notes: '', invoiceId: '', status: 'Pending', amount: 0)
+          ],
+        );
+
+    test('a date change stored as a second row shows as one card on the new date, on every phone', () async {
+      final cloud = _cloud([visit('2099-01-17'), visit('2099-01-25', 'Dr. Jeswin Jose BDS (Doctor)')], []);
+      await http.runWithClient(() async {
+        final s = StorageService();
+        await s.clearAllDataLocally();
+        await s.syncWithCloud();
+        expect(waiting(s).map((v) => v.appointmentDate), ['2099-01-25']);
+        // The phone that registered the visit still has its own copy.
+        await s.clearAllDataLocally();
+        await s.savePatient(asha('V1'));
+        await s.updatePatientAppointmentDate(
+            patient: s.patients.single, visitId: 'V1', previousDate: '2099-01-17', appointmentDate: '2099-01-25');
+        await s.syncWithCloud();
+        expect(waiting(s).map((v) => v.appointmentDate), ['2099-01-25']);
+        final card = waiting(s).single;
+        await s.updatePatientVisitStatus(patient: s.patients.single, visitId: card.visitId, visitDate: card.date, status: 'Completed');
+        await s.syncWithCloud();
+        expect(waiting(s), isEmpty, reason: 'the copy does not come back');
+      }, () => cloud);
+    });
+
+    test('two registrations for one doctor and day show once and are closed together', () async {
+      await http.runWithClient(() async {
+        final s = StorageService();
+        await s.clearAllDataLocally();
+        await s.savePatient(asha('V1'));
+        expect(s.findPendingVisit(asha(''), date: '2099-01-17', doctor: 'Dr. Jeswin Jose BDS (Doctor)')?.visitId, 'V1');
+        expect(s.findPendingVisit(asha(''), date: '2099-01-18', doctor: 'Dr. Jeswin Jose BDS'), isNull);
+        await s.savePatient(asha('V2', time: '18:00:00'));
+        expect(waiting(s), hasLength(1));
+        expect(waiting(s).single.mergedVisitIds, hasLength(1));
+        await s.savePatient(asha('V3', doctor: 'Dr. Other', time: '19:00:00'));
+        expect(waiting(s), hasLength(2), reason: 'another doctor is another visit');
+        await s.updatePatientVisitStatus(
+            patient: s.patients.single,
+            visitId: waiting(s).firstWhere((v) => v.mergedVisitIds.isNotEmpty).visitId,
+            visitDate: '2099-01-17',
+            status: 'Completed');
+        await s.syncWithCloud();
+        expect(waiting(s).map((v) => v.visitId), ['V3']);
+      }, () => MockClient((_) async => http.Response('', 500)));
+    });
+
+    test('appointments: one card per patient, doctor and day', () {
+      Appointment apt(String id, {String name = 'Asha Nair', String doctor = 'Dr. A', String date = '2099-01-17', String status = 'Upcoming', String notes = ''}) =>
+          Appointment(id: id, patientName: name, phone: '9876501234', doctor: doctor, date: date, timeSlot: '10:00', status: status, notes: notes);
+      final list = StorageService.mergeDuplicateAppointments([
+        apt('A1', notes: 'Scheduled via Registration (VisitRef:V1)'),
+        apt('A2', doctor: 'Dr. A (Doctor)'),
+        apt('A3', doctor: 'Dr. B'),
+        apt('A4', date: '2099-01-18'),
+        apt('A5', name: 'Ravi Nair'),
+        apt('A6', status: 'Cancelled'),
+      ]);
+      expect(list.map((a) => a.id), ['A2', 'A3', 'A4', 'A5', 'A6']);
+      expect(list.first.duplicateIds, ['A1']);
+    });
+
+    test('a second booking for the same doctor and day is found', () async {
+      await http.runWithClient(() async {
+        final s = StorageService();
+        await s.clearAllDataLocally();
+        Appointment apt(String id, String time, {String doctor = 'Dr. A', String notes = ''}) => Appointment(
+            id: id, patientName: 'Asha Nair', phone: '9876501234', doctor: doctor, date: '2099-01-17', timeSlot: time, notes: notes);
+        const auto = 'Scheduled via Registration (VisitRef:V1)';
+        await s.saveAppointment(apt('A1', '10:00', notes: auto));
+        expect(s.findExistingBooking(apt('A2', '15:30')), isNull, reason: 'the automatic booking may get a real time');
+        await s.saveAppointment(apt('A1', '15:30', notes: auto));
+        expect(s.findExistingBooking(apt('A2', '16:00'))?.id, 'A1');
+        expect(s.findExistingBooking(apt('A2', '16:00', doctor: 'Dr. B')), isNull);
+      }, () => MockClient((_) async => http.Response('', 500)));
+    });
+  });
+
+  test('Phone numbers (same cases in data-integrity.test.js)', () {
+    const cases = {
+      '9876501234': '9876501234', '+91 98765 01234': '9876501234', '919876501234': '9876501234', '09876501234': '9876501234',
+      '98765-01234': '9876501234', '+971 50 123 4567': '+971501234567', '0097150 1234567': '+971501234567', '': '', '987650123': '',
+      '98765012345': '', '5876501234': '', '9999999999': '', '98765abc34': '', '98+76501234': '', '+91 12345 67890': '',
+    };
+    cases.forEach((raw, want) => expect(ApiService.normalizePhone(raw), want, reason: raw));
   });
 }
