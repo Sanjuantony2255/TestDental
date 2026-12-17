@@ -756,10 +756,40 @@ class ApiService {
   }
 
   /// Sends a POST JSON payload to Google Apps Script and follows 302 redirects if needed.
+  /// Older deployments of Code.gs answer "success" to these requests but save them as a blank registration.
+  static const _newerBackendActions = {
+    'updatePatientVisitStatus',
+    'saveClinicalAssessment',
+    'updatePatientAppointmentDate',
+    'importPatients',
+    'forceDeleteAll',
+  };
+  static const outdatedBackendMessage =
+      'The Google Sheets backend is an old version. Redeploy Code.gs (see README), then try again.';
+
+  /// Null when the backend could not be reached.
+  static Future<bool?> backendIsCurrent() async {
+    try {
+      final res = await http
+          .get(Uri.parse(_withCacheBuster('$defaultScriptUrl?action=getVersion')))
+          .timeout(const Duration(seconds: 12));
+      if (res.statusCode != 200) return null;
+      final data = jsonDecode(res.body);
+      return data is Map && data['status'] == 'success' && data['version'] is num && (data['version'] as num) >= 2;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<Map<String, dynamic>?> _postJsonToScript(
     Map<String, dynamic> payload, {
     Duration timeout = const Duration(seconds: 20),
   }) async {
+    if (_newerBackendActions.contains(payload['action'])) {
+      final current = await backendIsCurrent();
+      if (current == null) return null;
+      if (!current) return {'status': 'error', 'message': outdatedBackendMessage};
+    }
     try {
       final response = await http
           .post(
@@ -1485,11 +1515,9 @@ class ApiService {
         appointmentsCloudOk = true;
         final rows = _parseCsv(res.body);
         if (rows.isNotEmpty) {
-          final headers = rows[0];
-          final hasHeader = headers.any((h) =>
-              h.toLowerCase().contains('appointment') ||
-              h.toLowerCase().contains('name') ||
-              h.toLowerCase().contains('phone'));
+          // Sheets made by older versions have no header row: the first row is already a booking.
+          final hasHeader = !_safeCell(rows[0], 0).toUpperCase().startsWith('APT-');
+          final headers = hasHeader ? rows[0] : <String>[];
 
           final colId = _findCol(headers, ['appointment', 'id', 'booking'], 0);
           final colName = _findCol(headers, ['patient', 'name'], 1);

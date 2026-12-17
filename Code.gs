@@ -19,6 +19,36 @@ try {
     .replace(/(@gmail\.com)+$/i, "") + "@gmail.com";
 } catch(e) {}
 
+var BACKEND_VERSION = 2; // Raise this when the website or app needs a newer Code.gs.
+
+/**
+ * Adds missing columns and the Appointments header row to sheets made by older versions.
+ * Several devices can ask at the same moment after a new deployment, so only one may do it.
+ */
+function upgradeSheetsIfNeeded(ss) {
+  var patients = ss.getSheetByName("Patients");
+  var appointments = ss.getSheetByName("Appointments");
+  var hasColumn = patients && patients.getLastRow() > 0 &&
+    patients.getRange(1, 1, 1, Math.max(patients.getLastColumn(), 1)).getValues()[0].join('|').toLowerCase().indexOf('appointment date') !== -1;
+  if (hasColumn && appointments && !appointmentsHeaderMissing(appointments)) return;
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    getVisitsSheet(ss);
+    getInvoicesSheet(ss);
+    getAppointmentsSheet(ss);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** True when the first row is already a booking, so it would otherwise be read as column names and hidden. */
+function appointmentsHeaderMissing(sheet) {
+  return sheet.getLastRow() === 0 || /^APT-/i.test(String(sheet.getRange(1, 1).getValue()).trim());
+}
+
 function getSpreadsheet() {
   var ss = null;
   if (typeof SPREADSHEET_ID === 'string' && SPREADSHEET_ID.trim() !== "") {
@@ -372,7 +402,7 @@ function getVisitsSheet(ss) {
     if (missingHeaders.length > 0) {
       for (var m = 0; m < missingHeaders.length; m++) {
         var newCol = lastCol + 1 + m;
-        sheet.getRange(1, newCol).setValue(missingHeaders[m]).setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+        headerCell(sheet, newCol).setValue(missingHeaders[m]).setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       }
       if (missingHeaders.indexOf('Advance Payment') !== -1 || missingHeaders.indexOf('Balance Remaining') !== -1) {
         migratePaymentTags(sheet);
@@ -594,6 +624,27 @@ function appendVisitRowMapped(sheet, data, headers) {
 }
 
 /** Old website versions reused invoice numbers across patients, so a number match alone is not enough. */
+/** Header cell of a column, widening the sheet first: new sheets only have 26 columns and Apps Script rejects anything outside them. */
+function headerCell(sheet, col) {
+  var max = sheet.getMaxColumns();
+  if (col > max) sheet.insertColumnsAfter(max, col - max);
+  return sheet.getRange(1, col);
+}
+
+/**
+ * Invoice number to compare by. Old bills of different patients can share a number such as INV-20261215-0002, so the
+ * website and app add a suffix made from name and phone. Must match distinctInvoiceNo in clinic-core.js and api_service.dart.
+ */
+function invoiceKey(invoiceNo, name, phone) {
+  var raw = formatCellValue(invoiceNo).trim().toLowerCase().replace(/^inv-/, '');
+  var n = formatCellValue(name).trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!n || !/^\d{8}-0\d{3}$/.test(raw)) return raw;
+  var seed = n + '|' + extractDigits(formatCellValue(phone)).slice(-10);
+  var h = 0;
+  for (var i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) % 1000003;
+  return raw + '-' + (1000 + (h % 9000));
+}
+
 function isDifferentPatientName(a, b) {
   var norm = function(v) { return formatCellValue(v).toLowerCase().replace(/\s+/g, ' ').trim(); };
   var x = norm(a), y = norm(b);
@@ -601,7 +652,7 @@ function isDifferentPatientName(a, b) {
 }
 
 function upsertInvoiceRowMapped(sheet, data, driveUrl) {
-  var invNo = (data.invoiceNo || '').toString().trim().toLowerCase().replace(/^inv-/, '');
+  var invNo = invoiceKey(data.invoiceNo, data.fullName || data.name || data.patientName, data.phone);
   if (invNo && invNo !== 'sheet' && invNo !== 'inv-sheet' && sheet.getLastRow() > 1) {
     var rows = sheet.getDataRange().getValues();
     var headersLower = [];
@@ -610,9 +661,10 @@ function upsertInvoiceRowMapped(sheet, data, driveUrl) {
     }
     var colInvNo = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice number', 'invoice', 'bill'], [], 0);
     var colRowName = getHeaderColumnIndex(headersLower, ['patient name', 'full name', 'patient', 'name'], ['doctor'], -1);
+    var colRowPhone = getHeaderColumnIndex(headersLower, ['phone', 'mobile', 'contact', 'cell'], [], -1);
     for (var r = rows.length - 1; r >= 1; r--) {
       if (colRowName >= 0 && isDifferentPatientName(rows[r][colRowName], data.fullName || data.name || data.patientName)) continue;
-      var rInv = formatCellValue(rows[r][colInvNo]).toLowerCase().replace(/^inv-/, '');
+      var rInv = invoiceKey(rows[r][colInvNo], colRowName >= 0 ? rows[r][colRowName] : '', colRowPhone >= 0 ? rows[r][colRowPhone] : '');
       if (rInv && rInv === invNo) {
         var customStr = Array.isArray(data.customCharges) ? JSON.stringify(data.customCharges) : (data.customCharges ? data.customCharges.toString() : '');
         var phoneStr = data.phone ? "'" + data.phone.toString().trim() : '';
@@ -744,7 +796,7 @@ function getInvoicesSheet(ss) {
       }
       if (!found) {
         lastCol++;
-        sheet.getRange(1, lastCol).setValue(req.name).setFontWeight('bold').setBackground('#1e3a8a').setFontColor('#ffffff');
+        headerCell(sheet, lastCol).setValue(req.name).setFontWeight('bold').setBackground('#1e3a8a').setFontColor('#ffffff');
         existingHeaders.push(req.name.toLowerCase());
         if (req.name === 'Balance Remaining') migratePaymentTags(sheet);
       }
@@ -754,9 +806,8 @@ function getInvoicesSheet(ss) {
 }
 
 function getAppointmentsSheet(ss) {
-  var sheet = ss.getSheetByName("Appointments");
-  if (!sheet) {
-    sheet = ss.insertSheet("Appointments");
+  var sheet = ss.getSheetByName("Appointments") || ss.insertSheet("Appointments");
+  if (appointmentsHeaderMissing(sheet)) {
     var headers = [
       'Appointment ID',
       'Patient Name',
@@ -771,8 +822,8 @@ function getAppointmentsSheet(ss) {
       'Created At',
       'Notes'
     ];
-    sheet.appendRow(headers);
-    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+    if (sheet.getLastRow() > 0) sheet.insertRowBefore(1);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
     sheet.setFrozenRows(1);
   }
   return sheet;
@@ -1258,7 +1309,7 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
   if (pvSheet && pvSheet !== visitsSheet && pvSheet !== pSheet) targetSheets.push(pvSheet);
 
   var targetVisitId = (matchInfo.visitId || '').toString().trim().toLowerCase();
-  var targetInvNo = (matchInfo.invoiceNo || '').toString().trim().toLowerCase().replace(/^inv-/, '');
+  var targetInvNo = invoiceKey(matchInfo.invoiceNo, matchInfo.fullName || matchInfo.name, matchInfo.phone);
   var isValidTargetInv = Boolean(targetInvNo && targetInvNo !== 'sheet' && targetInvNo !== 'inv-sheet');
   var targetOp = (matchInfo.opNumber || '').toString().trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   var targetPhone = extractDigits(matchInfo.phone || '');
@@ -1282,39 +1333,39 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
     var colStatus = getHeaderColumnIndex(headersLower, ['visit status', 'status'], [], -1);
     if (colStatus === -1 && patchFields.visitStatus !== undefined) {
       var nextCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
-      sh.getRange(1, nextCol).setValue('Visit Status').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headerCell(sh, nextCol).setValue('Visit Status').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('visit status');
       colStatus = headersLower.length - 1;
     }
     var colApptDate = getHeaderColumnIndex(headersLower, ['appointment date', 'appt date'], [], -1);
     if (colApptDate === -1 && patchFields.appointmentDate !== undefined) {
       var nextApptCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
-      sh.getRange(1, nextApptCol).setValue('Appointment Date').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headerCell(sh, nextApptCol).setValue('Appointment Date').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('appointment date');
       colApptDate = headersLower.length - 1;
     }
     var colAdvance = getHeaderColumnIndex(headersLower, ['advance payment', 'advance paid', 'advance'], [], -1);
     if (colAdvance === -1 && patchFields.advancePayment !== undefined) {
       var nextAdvCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
-      sh.getRange(1, nextAdvCol).setValue('Advance Payment').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headerCell(sh, nextAdvCol).setValue('Advance Payment').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('advance payment');
     }
     var colBalance = getHeaderColumnIndex(headersLower, ['balance remaining', 'balance due', 'balance'], [], -1);
     if (colBalance === -1 && patchFields.balanceRemaining !== undefined) {
       var nextBalCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
-      sh.getRange(1, nextBalCol).setValue('Balance Remaining').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headerCell(sh, nextBalCol).setValue('Balance Remaining').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('balance remaining');
     }
     var colMedHist = getHeaderColumnIndex(headersLower, ['medical history', 'systemic medical'], [], -1);
     if (colMedHist === -1 && patchFields.medicalHistory !== undefined) {
       var nextMedCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
-      sh.getRange(1, nextMedCol).setValue('Medical History').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headerCell(sh, nextMedCol).setValue('Medical History').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('medical history');
     }
     var colAllergies = getHeaderColumnIndex(headersLower, ['drug allergies', 'allerg'], [], -1);
     if (colAllergies === -1 && patchFields.drugAllergies !== undefined) {
       var nextAlgCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
-      sh.getRange(1, nextAlgCol).setValue('Drug Allergies').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headerCell(sh, nextAlgCol).setValue('Drug Allergies').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('drug allergies');
     }
     var colInv = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice number', 'invoice'], ['drive', 'url', 'file'], -1);
@@ -1324,11 +1375,14 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
     var colTime = getHeaderColumnIndex(headersLower, ['time', 'date', 'last visit', 'registered'], [], 0);
     var colTotalRow = getHeaderColumnIndex(headersLower, ['total amount', 'total', 'amount'], [], -1);
 
+    var rowInvoiceKey = function(row) {
+      return colInv >= 0 ? invoiceKey(row[colInv], colName >= 0 ? row[colName] : '', colPhone >= 0 ? row[colPhone] : '') : '';
+    };
     var foundRowIdx = -1;
     // Pass 1: exact visitId or non-placeholder invoiceNo match
     for (var r = rows.length - 1; r >= 1; r--) {
       var rVid = colVisitId >= 0 ? formatCellValue(rows[r][colVisitId]).toLowerCase() : '';
-      var rInv = colInv >= 0 ? formatCellValue(rows[r][colInv]).toLowerCase().replace(/^inv-/, '') : '';
+      var rInv = rowInvoiceKey(rows[r]);
       if (targetVisitId && rVid && rVid === targetVisitId) {
         foundRowIdx = r + 1;
         break;
@@ -1356,7 +1410,7 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
         var rRowInv = colInv >= 0 ? formatCellValue(rows[r2][colInv]).trim() : '';
         var rRowTot = colTotalRow >= 0 ? (parseFloat(rows[r2][colTotalRow]) || 0) : 0;
         // A row already billed under another invoice belongs to a different visit: never overwrite its amounts.
-        var rRowInvKey = rRowInv.toLowerCase().replace(/^inv-/, '');
+        var rRowInvKey = rowInvoiceKey(rows[r2]);
         if (patchFields.invoiceNo && isValidTargetInv && rRowTot > 0 && rRowInvKey && rRowInvKey !== 'sheet' && rRowInvKey !== targetInvNo) continue;
         var rowDateMatches = Boolean(normalizedTargetDate && (rDate === normalizedTargetDate || rAppt === normalizedTargetDate));
         // A row with its own, different visit id on another date is a different visit.
@@ -2553,7 +2607,14 @@ function extractDigits(str) {
 function doGet(e) {
   try {
     var action = e && e.parameter ? e.parameter.action : '';
+
+    // 0. Lets the website and app check what this deployment supports. Never touches the sheet.
+    if (action === 'getVersion') {
+      return createJsonResponse({ status: 'success', version: BACKEND_VERSION });
+    }
+
     var ss = getSpreadsheet();
+    upgradeSheetsIfNeeded(ss);
 
     // 1. Add Appointment with Google Calendar sync (GET fallback)
     if (action === 'addAppointment' || action === 'bookAppointment') {

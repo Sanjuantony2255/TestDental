@@ -5,19 +5,23 @@ const vm = require('vm');
 const root = path.join(__dirname, '..');
 
 class FakeSheet {
-    constructor(name, rows = []) { this.name = name; this.rows = rows; }
+    constructor(name, rows = []) { this.name = name; this.rows = rows; this.maxColumns = 26; }
     getName() { return this.name; }
     getSheetId() { return this.name; }
     getLastRow() { return this.rows.length; }
     getLastColumn() { return Math.max(0, ...this.rows.map(r => r.length)); }
     getMaxRows() { return Math.max(1000, this.rows.length); }
-    getMaxColumns() { return 26; }
+    getMaxColumns() { return Math.max(this.maxColumns, this.getLastColumn()); }
+    insertColumnsAfter(col, count) { this.maxColumns = this.getMaxColumns() + count; }
     deleteRows(from, count) { this.rows.splice(from - 1, count); }
+    insertRowBefore(row) { this.rows.splice(row - 1, 0, []); }
     setFrozenRows() {}
     appendRow(r) { this.rows.push(r.map(coerce)); }
     getDataRange() { return this.getRange(1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn())); }
     getRange(row, col, nr = 1, nc = 1) {
         const sheet = this;
+        // Like Apps Script, which only lets appendRow widen a sheet by itself.
+        if (col + nc - 1 > this.getMaxColumns()) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
         const cell = (r, c) => { const v = (sheet.rows[r] || [])[c]; return v === undefined ? '' : v; };
         const put = (r, c, v) => {
             while (sheet.rows.length <= r) sheet.rows.push([]);
@@ -99,7 +103,7 @@ class FakeCloud {
         this.posts.push(body);
         if (!this.legacy) return JSON.parse(this.gas.doPost({ postData: { contents: JSON.stringify(body) }, parameter: {} }).text);
         // The live deployment: every billing action appends rows and drops unknown fields.
-        if (/^update|Appointment/.test(body.action || '')) return { status: 'error', message: 'unsupported' };
+        if (/Appointment$|^updateAppointmentStatus$/.test(body.action || '')) return { status: 'error', message: 'unsupported' };
         for (const n of ['Patients', 'Invoices']) {
             if (n === 'Invoices' && !(Number(body.totalAmount) > 0)) continue;
             this.sheets[n].appendRow(this.sheets[n].rows[0].map(h =>
@@ -115,6 +119,7 @@ class FakeCloud {
             const csv = (sh ? sh.rows : []).map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
             return { text: csv };
         }
+        if (this.legacy && u.searchParams.get('action') === 'getVersion') return { text: '{"status":"error","message":"Invalid action parameter"}' };
         return { text: this.gas.doGet({ parameter: Object.fromEntries(u.searchParams) }).text };
     }
     fetch() {

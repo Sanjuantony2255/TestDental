@@ -91,3 +91,64 @@ test('cancelling removes the calendar event, and cancelling again is harmless', 
         assert.equal(rows('Appointments')[0].Status, 'Cancelled');
     }
 });
+
+// The clinic's sheet as older versions left it: missing columns, no Appointments header, one row per save.
+const oldSheet = legacy => {
+    const cloud = new FakeCloud({ legacy });
+    const patient = (time, name, phone, total, mode, inv) => ['OP-1', time, name, phone, '', '30 yrs', 'Female', 'Diabetes', 'RCT', '2026-12-01', 'Dr. A', 0, 0, 0, total, mode, inv, ''];
+    const part = 'Cash (Advance: 500.00, Balance: 1500.00)';
+    cloud.sheets.Patients.rows.push(
+        patient('2026-12-01 10:00:00', 'Asha Nair', '9000000001', 2000, part, 'INV-20261201-0001'),
+        patient('2026-12-01 10:05:00', 'Asha Nair', '9000000001', 2000, part, 'INV-20261201-0001'),
+        ['', '2026-12-02 10:00:00', '', '', '', '', '', '', '', '2026-12-02', '', 0, 0, 0, 0, 'Cash', 'INV-X', '']
+    );
+    cloud.sheets.Invoices.rows.push(['INV-20261201-0001', '2026-12-01 10:05:00', 'Asha Nair', '9000000001', 'Dr. A', 0, 0, 0, 2000, part, '', 'OP-1', 'RCT', 2000, 1, 2000, '[]', '']);
+    const apt = (id, name) => [id, name, '9000000002', '', '2099-01-05', '10:00', 'Dr. A', 'RCT', 'Scheduled', '', '2026-12-04 18:07:56', ''];
+    cloud.sheets.Appointments = new (cloud.sheets.Patients.constructor)('Appointments', [apt('APT-1', 'Vidya Phone'), apt('APT-2', 'Second')]);
+    return cloud;
+};
+
+test('an old backend never receives requests it would save as blank registrations', async () => {
+    const cloud = oldSheet(true);
+    const device = cloud.device();
+    const rows = cloud.sheets.Patients.rows.length;
+    const who = { opNumber: 'OP-1', phone: '9000000001', fullName: 'Asha Nair', visitDate: '2026-12-01' };
+    assert.equal((await device.saveClinicalAssessment({ ...who, visitId: 'V1', drugAllergies: 'Penicillin' })).synced, false);
+    assert.equal((await device.updatePatientVisitStatus({ ...who, visitId: 'V1', visitStatus: 'Completed' })).synced, false);
+    await assert.rejects(device.importPatientsToCloud([{ fullName: 'New', phone: '9000000003' }]), /old version/);
+    await device.syncAllFromCloud({ force: true });
+    assert.equal(cloud.sheets.Patients.rows.length, rows);
+    assert.equal(device.readJsonStorage('dental_pending_sync', []).length, 2, 'kept for after the redeploy');
+});
+
+test('the first booking is shown when the Appointments sheet has no header row', async () => {
+    const snap = await oldSheet(true).device().syncAllFromCloud({ force: true });
+    assert.ok(snap.appointments.some(a => a.patientName === 'Vidya Phone' && a.phone === '9000000002'));
+});
+
+test('redeploying on the old sheet adds columns and header once and loses nothing', async () => {
+    const cloud = oldSheet(false);
+    const before = JSON.stringify(cloud.sheets.Patients.rows.slice(1).map(r => r.slice(0, 15)));
+    assert.equal(JSON.parse(cloud.get('https://x.test/?action=getVersion').text).version, 2);
+    for (let i = 0; i < 2; i++) await cloud.device().syncAllFromCloud({ force: true });
+    const [head] = cloud.sheets.Patients.rows;
+    for (const h of ['Visit ID', 'Visit Status', 'Drug Allergies', 'Chief Complaint', 'Treatment', 'Advance Payment', 'Balance Remaining', 'Appointment Date']) {
+        assert.equal(head.filter(x => x === h).length, 1, h);
+    }
+    assert.equal(JSON.stringify(cloud.sheets.Patients.rows.slice(1).map(r => r.slice(0, 15))), before);
+    const apts = cloud.sheets.Appointments.rows;
+    assert.deepEqual([apts.length, apts[0][0], apts[1][1]], [3, 'Appointment ID', 'Vidya Phone']);
+    assert.equal(cloud.post({ action: 'updateAppointmentStatus', appointmentId: 'APT-1', status: 'Cancelled' }).status, 'success');
+    assert.equal(apts[1][8], 'Cancelled');
+
+    // Settling an old bill that has two rows shows as settled everywhere, without adding rows.
+    const device = cloud.device();
+    const inv = (await device.syncAllFromCloud({ force: true })).invoices.find(i => i.fullName === 'Asha Nair');
+    assert.deepEqual([inv.advancePayment, inv.balanceRemaining], [500, 1500]);
+    await device.saveInvoiceOnlineAndLocal({ ...inv, advancePayment: 2000, balanceRemaining: 0 });
+    const snap = await cloud.device().syncAllFromCloud({ force: true });
+    const asha = snap.invoices.filter(i => i.fullName === 'Asha Nair');
+    assert.equal(JSON.stringify(asha.map(i => [i.totalAmount, i.balanceRemaining])), '[[2000,0]]');
+    assert.equal(snap.patients.find(p => p.fullName === 'Asha Nair').visits.reduce((s, v) => s + v.balanceRemaining, 0), 0);
+    assert.equal(cloud.sheets.Patients.rows.length, 4);
+});

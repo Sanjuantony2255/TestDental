@@ -148,4 +148,35 @@ void main() {
     expect(PaymentTag.parse('Cheque (SBI)').mode, 'Cheque (SBI)');
     expect(Invoice.fromJson({'id': 'INV-1', 'totalAmount': 2000, 'paymentMode': partPaid}).balanceRemaining, 1500);
   });
+
+  test('An old backend never receives requests it would save as blank registrations', () async {
+    for (final version in [null, 2]) {
+      final posts = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          posts.add((jsonDecode(req.body) as Map)['action'].toString());
+          return http.Response('{"status":"success"}', 200);
+        }
+        return http.Response(
+            version == null ? '{"status":"error","message":"Invalid action parameter"}' : '{"status":"success","version":$version}', 200);
+      });
+      final res = await http.runWithClient(
+          () => ApiService.updatePatientVisitStatusOnline(
+              visitId: 'V1', phone: '9447000001', fullName: 'Asha Menon', visitStatus: 'Completed'),
+          () => client);
+      expect(res?['status'], version == null ? 'error' : 'success');
+      expect(posts, version == null ? isEmpty : ['updatePatientVisitStatus']);
+    }
+  });
+
+  test('The first booking is shown when the Appointments sheet has no header row', () async {
+    final client = MockClient((req) async => req.url.queryParameters['sheet'] == 'Appointments'
+        ? http.Response(
+            '"APT-1","Vidya Phone","9447000002","","2099-01-05","10:00","Dr. A","RCT","Scheduled","","2026-12-04 18:07:56",""\n'
+            '"APT-2","Second","9447000003","","2099-01-06","11:00","Dr. A","RCT","Scheduled","","2026-12-04 18:07:56",""',
+            200)
+        : http.Response('', 500));
+    final data = await http.runWithClient(ApiService.fetchCloudData, () => client);
+    expect((data['appointments'] as List).map((a) => a.patientName), ['Vidya Phone', 'Second']);
+  });
 }

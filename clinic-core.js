@@ -858,7 +858,30 @@
     }
 
     // --- Timeout Fetch ---
+    // Older deployments of Code.gs answer "success" to these requests but save them as a blank registration.
+    const NEWER_BACKEND_ACTIONS = ['updatePatientVisitStatus', 'saveClinicalAssessment', 'updatePatientAppointmentDate', 'importPatients', 'forceDeleteAll'];
+    const OUTDATED_BACKEND_MESSAGE = 'The Google Sheets backend is an old version. Redeploy Code.gs (see README), then try again.';
+    let _backendCheck = { ok: false, until: 0 };
+
+    async function backendIsCurrent() {
+        if (Date.now() < _backendCheck.until) return _backendCheck.ok;
+        const res = await fetchWithTimeout(`${SCRIPT_URL}?action=getVersion&_ts=${Date.now()}`, { cache: 'no-store' }, 12000);
+        const json = JSON.parse(await res.text());
+        const ok = json.status === 'success' && Number(json.version) >= 2;
+        _backendCheck = { ok, until: Date.now() + (ok ? 3600000 : 30000) };
+        if (!ok) console.warn(OUTDATED_BACKEND_MESSAGE);
+        return ok;
+    }
+
     async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+        if (url === SCRIPT_URL && options.method === 'POST') {
+            let action = '';
+            try { action = JSON.parse(options.body).action; } catch (_) {}
+            if (NEWER_BACKEND_ACTIONS.includes(action) && !(await backendIsCurrent())) {
+                const json = { status: 'error', message: OUTDATED_BACKEND_MESSAGE };
+                return { ok: true, status: 200, text: async () => JSON.stringify(json), json: async () => json };
+            }
+        }
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
         try {
@@ -1202,11 +1225,9 @@
             const rows = parseCsv(await res.text());
             if (!rows.length) return { ok: true, items: list };
 
-            const headers = rows[0];
-            const hasHeader = headers.some(h => {
-                const l = h.toLowerCase();
-                return l.includes('appointment') || l.includes('name') || l.includes('phone');
-            });
+            // Sheets made by older versions have no header row: the first row is already a booking.
+            const hasHeader = !/^APT-/i.test(String(rows[0][0] || '').trim());
+            const headers = hasHeader ? rows[0] : [];
 
             const colId = findCol(headers, ['appointment', 'id', 'booking'], 0);
             const colName = findCol(headers, ['patient', 'name'], 1, ['doctor']);
