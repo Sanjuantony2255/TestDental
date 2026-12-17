@@ -1001,6 +1001,8 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
   final _complaintCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   final _otherDoctorCtrl = TextEditingController();
+  final _manualMedicalHistoryCtrl = TextEditingController();
+  final _drugAllergiesCtrl = TextEditingController();
   final _manualTreatmentCtrl = TextEditingController();
   final _manualPaymentModeCtrl = TextEditingController();
   final _consultCtrl = TextEditingController(text: '0');
@@ -1013,7 +1015,19 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
   final List<String> _selectedTreatments = [];
   final List<_CustomChargeRowControllers> _customRows = [];
 
+  static const List<String> _medicalHistoryOptions = [
+    'No Significant Medical History',
+    'Hypertension',
+    'Diabetes',
+    'Cardiac Condition',
+    'Asthma',
+    'Bleeding Disorders',
+    'Pregnant / Lactating',
+    'Other Condition (Enter Manually)',
+  ];
+
   String _selectedDoctor = kClinicDoctors.first;
+  String _medicalHistory = 'No Significant Medical History';
   String? _primaryProcedure;
   String _paymentMode = 'Cash';
   bool _saving = false;
@@ -1036,6 +1050,18 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
 
     _complaintCtrl.text = v.chiefComplaint.isNotEmpty ? v.chiefComplaint : widget.patient.diseaseHistory;
     _notesCtrl.text = inv?.notes.isNotEmpty == true ? inv!.notes : v.notes;
+
+    final rawMed = widget.patient.medicalHistory.trim();
+    if (rawMed.isNotEmpty && rawMed != 'None' && rawMed != 'No Significant Medical History') {
+      if (_medicalHistoryOptions.contains(rawMed)) {
+        _medicalHistory = rawMed;
+      } else {
+        _medicalHistory = 'Other Condition (Enter Manually)';
+        _manualMedicalHistoryCtrl.text = rawMed;
+      }
+    }
+    final rawAllergy = widget.patient.drugAllergies.trim();
+    _drugAllergiesCtrl.text = (rawAllergy.isNotEmpty && rawAllergy.toLowerCase() != 'none') ? rawAllergy : '';
 
     final initialTreatmentStr = inv?.treatment.isNotEmpty == true ? inv!.treatment : v.treatment;
     if (initialTreatmentStr.isNotEmpty) {
@@ -1091,6 +1117,8 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
     _complaintCtrl.dispose();
     _notesCtrl.dispose();
     _otherDoctorCtrl.dispose();
+    _manualMedicalHistoryCtrl.dispose();
+    _drugAllergiesCtrl.dispose();
     _manualTreatmentCtrl.dispose();
     _manualPaymentModeCtrl.dispose();
     _consultCtrl.dispose();
@@ -1127,6 +1155,14 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
 
   String get _effectiveDoctor =>
       _selectedDoctor == 'Other (Type Manually)' ? _otherDoctorCtrl.text.trim() : _selectedDoctor;
+
+  String get _effectiveMedicalHistory {
+    if (_medicalHistory == 'No Significant Medical History') return '';
+    if (_medicalHistory == 'Other Condition (Enter Manually)') {
+      return _manualMedicalHistoryCtrl.text.trim();
+    }
+    return _medicalHistory;
+  }
 
   bool _isManualTreatmentPlaceholder(String val) =>
       val == 'Other (Enter Manually)' || val == 'OTHER / ANY OPTION' || val == 'SELECT ANY OPTION / OTHER';
@@ -1277,6 +1313,17 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
       notes: _notesCtrl.text.trim(),
     );
 
+    final effectiveDoctor = _effectiveDoctor.isNotEmpty ? _effectiveDoctor : widget.patient.doctor;
+    final effectiveMedHistory = _effectiveMedicalHistory;
+    final effectiveAllergies = _drugAllergiesCtrl.text.trim();
+    final effectiveComplaint = _complaintCtrl.text.trim();
+    final updatedPatient = widget.patient.copyWith(
+      doctor: effectiveDoctor,
+      medicalHistory: effectiveMedHistory,
+      drugAllergies: effectiveAllergies,
+      diseaseHistory: effectiveComplaint.isNotEmpty ? effectiveComplaint : widget.patient.diseaseHistory,
+    );
+
     final nextStatus = widget.visit.status == 'Completed' ? 'Completed' : 'Invoice Generated';
     await widget.storage.saveInvoice(
       invoice,
@@ -1284,28 +1331,31 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
       visitStatus: nextStatus,
       visitIndex: widget.visitIndex,
       visitDate: effectiveVisitDate,
+      medicalHistory: effectiveMedHistory,
+      drugAllergies: effectiveAllergies,
+      chiefComplaint: effectiveComplaint,
     );
 
     bool synced = false;
     try {
       final res = await ApiService.completePatientTreatmentOnline(
-        patient: widget.patient,
+        patient: updatedPatient,
         invoice: invoice,
         visitId: visitId,
         visitStatus: nextStatus,
-        chiefComplaint: _complaintCtrl.text.trim(),
+        chiefComplaint: effectiveComplaint,
       );
       synced = res != null && res['status'] == 'success';
     } catch (_) {}
 
     if (!synced) {
       await widget.storage.queuePendingRegistration(
-        widget.patient,
+        updatedPatient,
         invoice,
         action: 'completePatientTreatment',
         visitId: visitId,
         visitStatus: nextStatus,
-        chiefComplaint: _complaintCtrl.text.trim(),
+        chiefComplaint: effectiveComplaint,
       );
     }
 
@@ -1314,14 +1364,58 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
     Navigator.of(context).pop(invoice);
   }
 
+  Future<void> _saveAssessmentOnly() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final effectiveDoctor = _effectiveDoctor.isNotEmpty ? _effectiveDoctor : widget.patient.doctor;
+    final effectiveMedHistory = _effectiveMedicalHistory;
+    final effectiveAllergies = _drugAllergiesCtrl.text.trim();
+    final effectiveComplaint = _complaintCtrl.text.trim();
+    final ok = await widget.storage.saveClinicalAssessment(
+      patient: widget.patient,
+      visitId: widget.visit.visitId,
+      invoiceId: widget.visit.invoiceId,
+      visitDate: widget.visit.appointmentDate.isNotEmpty ? widget.visit.appointmentDate : widget.visit.date,
+      visitIndex: widget.visitIndex,
+      doctor: effectiveDoctor,
+      medicalHistory: effectiveMedHistory,
+      drugAllergies: effectiveAllergies,
+      chiefComplaint: effectiveComplaint,
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Medical & Clinical Assessment saved for ${widget.patient.name}.'
+              : 'Medical & Clinical Assessment saved locally (sync queued).',
+        ),
+        backgroundColor: AppTheme.primaryTeal,
+      ),
+    );
+  }
+
   Future<void> _markCompletedDirectly() async {
     if (_saving) return;
     setState(() => _saving = true);
+    await widget.storage.saveClinicalAssessment(
+      patient: widget.patient,
+      visitId: widget.visit.visitId,
+      invoiceId: widget.visit.invoiceId,
+      visitDate: widget.visit.appointmentDate.isNotEmpty ? widget.visit.appointmentDate : widget.visit.date,
+      visitIndex: widget.visitIndex,
+      doctor: _effectiveDoctor.isNotEmpty ? _effectiveDoctor : widget.patient.doctor,
+      medicalHistory: _effectiveMedicalHistory,
+      drugAllergies: _drugAllergiesCtrl.text.trim(),
+      chiefComplaint: _complaintCtrl.text.trim(),
+    );
     await widget.storage.updatePatientVisitStatus(
       patient: widget.patient,
       visitId: widget.visit.visitId,
       invoiceId: widget.visit.invoiceId,
       visitDate: widget.visit.date,
+      visitIndex: widget.visitIndex,
       status: 'Completed',
     );
     if (!mounted) return;
@@ -1407,6 +1501,11 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
                 ),
               ),
               const SizedBox(height: 14),
+              const Text(
+                'Medical & Clinical Assessment',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5, color: AppTheme.primaryDark),
+              ),
+              const SizedBox(height: 8),
               DropdownButtonFormField<String>(
                 initialValue: _selectedDoctor,
                 isExpanded: true,
@@ -1425,6 +1524,36 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
                   decoration: const InputDecoration(labelText: 'Doctor Name'),
                 ),
               ],
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _medicalHistory,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Systemic Medical Condition',
+                  prefixIcon: Icon(Icons.favorite_border, size: 19),
+                ),
+                items: _medicalHistoryOptions
+                    .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setState(() => _medicalHistory = v);
+                },
+              ),
+              if (_medicalHistory == 'Other Condition (Enter Manually)') ...[
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: _manualMedicalHistoryCtrl,
+                  decoration: const InputDecoration(labelText: 'Type Medical Condition Manually'),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _drugAllergiesCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Drug Allergies (e.g. Penicillin, NSAIDs)',
+                  prefixIcon: Icon(Icons.warning_amber_rounded, size: 19),
+                ),
+              ),
               const SizedBox(height: 10),
               TextFormField(
                 controller: _complaintCtrl,
@@ -1764,6 +1893,16 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
                 runSpacing: 10,
                 alignment: WrapAlignment.end,
                 children: [
+                  OutlinedButton.icon(
+                    onPressed: _saving ? null : _saveAssessmentOnly,
+                    icon: const Icon(Icons.save_outlined, size: 17),
+                    label: const Text('Save Assessment'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.primaryDark,
+                      side: const BorderSide(color: AppTheme.primaryTeal),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    ),
+                  ),
                   if (widget.visit.status != 'Completed')
                     OutlinedButton.icon(
                       onPressed: _saving ? null : _markCompletedDirectly,

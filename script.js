@@ -7,11 +7,32 @@ document.addEventListener('DOMContentLoaded', () => {
     const SCRIPT_URL = C.SCRIPT_URL;
 
     const form = document.getElementById('patientForm');
+    const savePatientBtn = document.getElementById('savePatientBtn');
+    const savePatientBtnText = savePatientBtn ? savePatientBtn.querySelector('.btn-text') : null;
+    const savePatientLoader = document.getElementById('savePatientLoader');
+    const staffOnlyNotice = document.getElementById('staffOnlyNotice');
+    const medicalAssessmentSection = document.getElementById('medicalAssessmentSection');
+    const doctorSaveActions = document.getElementById('doctorSaveActions');
     const submitBtn = document.getElementById('submitBtn');
-    const btnText = submitBtn.querySelector('.btn-text');
+    const btnText = submitBtn ? submitBtn.querySelector('.btn-text') : null;
     const btnLoader = document.getElementById('btnLoader');
     const formMessage = document.getElementById('formMessage');
     const toastContainer = document.getElementById('toastContainer');
+
+    function syncRoleSections() {
+        const isDoctorMode = Boolean(window.DentalPortal && window.DentalPortal.canAccessDoctor && window.DentalPortal.canAccessDoctor());
+        if (medicalAssessmentSection) {
+            medicalAssessmentSection.style.display = isDoctorMode ? '' : 'none';
+        }
+        if (doctorSaveActions) {
+            doctorSaveActions.style.display = isDoctorMode ? '' : 'none';
+        }
+        if (staffOnlyNotice) {
+            staffOnlyNotice.style.display = isDoctorMode ? 'none' : 'flex';
+        }
+    }
+    window.addEventListener('dental_role_changed', syncRoleSections);
+    syncRoleSections();
 
     // Mode Toggle & Revisit Picker
     const modeNewPatientBtn = document.getElementById('modeNewPatientBtn');
@@ -183,7 +204,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (modeRevisitBtn) modeRevisitBtn.classList.toggle('active', isRevisitMode);
         if (revisitPickerBar) revisitPickerBar.style.display = isRevisitMode ? 'flex' : 'none';
         if (btnText) {
-            btnText.textContent = isRevisitMode ? 'Save Revisit Details' : 'Save Patient Details';
+            btnText.textContent = isRevisitMode ? 'Save Revisit & Assessment' : 'Save Patient & Assessment';
+        }
+        if (savePatientBtnText) {
+            savePatientBtnText.textContent = isRevisitMode ? 'Save Revisit Patient' : 'Save Patient';
         }
         if (!isRevisitMode) {
             if (alreadyRegisteredAlert) alreadyRegisteredAlert.style.display = 'none';
@@ -833,13 +857,35 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 7. Form Submission (Staff Intake: Saves Locally First + Syncs Online as Pending for Doctor)
+    // 7. Form Submission (Staff Intake or Doctor Assessment: Saves Locally First + Syncs Online as Pending for Doctor)
+    function setFormSubmitting(submitting, activeSubmitter) {
+        if (submitBtn) submitBtn.disabled = submitting;
+        if (savePatientBtn) savePatientBtn.disabled = submitting;
+        const useQuickBtn = (activeSubmitter === savePatientBtn) || !submitBtn ||
+            !(window.DentalPortal && window.DentalPortal.canAccessDoctor && window.DentalPortal.canAccessDoctor());
+        if (submitting) {
+            if (useQuickBtn && savePatientBtn) {
+                if (savePatientBtnText) savePatientBtnText.style.display = 'none';
+                if (savePatientLoader) savePatientLoader.style.display = 'block';
+            } else if (submitBtn) {
+                if (btnText) btnText.style.display = 'none';
+                if (btnLoader) btnLoader.style.display = 'block';
+            }
+        } else {
+            if (savePatientBtnText) savePatientBtnText.style.display = 'block';
+            if (savePatientLoader) savePatientLoader.style.display = 'none';
+            if (btnText) btnText.style.display = 'block';
+            if (btnLoader) btnLoader.style.display = 'none';
+        }
+    }
+
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
 
-        submitBtn.disabled = true;
-        btnText.style.display = 'none';
-        btnLoader.style.display = 'block';
+        const hasDoctorAccess = Boolean(window.DentalPortal && window.DentalPortal.canAccessDoctor && window.DentalPortal.canAccessDoctor());
+        const isPatientDetailsOnly = !hasDoctorAccess || (e.submitter === savePatientBtn);
+
+        setFormSubmitting(true, e.submitter);
         if (formMessage) formMessage.style.display = 'none';
 
         const formData = new FormData(form);
@@ -904,9 +950,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const ownerName = opOwner.fullName || opOwner.name || 'another patient';
                 showToast('Duplicate OP Number', `OP "${enteredOp}" is already assigned to ${ownerName}. OP Number must be unique per customer.`, 'error');
                 showMessage(`OP Number "${enteredOp}" already belongs to ${ownerName}. Please enter a unique OP Number.`, 'error');
-                submitBtn.disabled = false;
-                btnText.style.display = 'block';
-                btnLoader.style.display = 'none';
+                setFormSubmitting(false, e.submitter);
                 return;
             }
             if (!matchedPatient && opOwner) matchedPatient = opOwner;
@@ -932,17 +976,31 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (opNumberInput) opNumberInput.value = data.opNumber;
 
-        // Medical History & Drug Allergies & Chief Complaint
-        const medSelected = medicalHistorySelect ? medicalHistorySelect.value : '';
-        const medInputVal = (data.medicalHistory || '').trim();
-        data.medicalHistory = medInputVal && medInputVal !== 'None' ? medInputVal : (medSelected && medSelected !== 'None' ? medSelected : '');
-        data.drugAllergies = (data.drugAllergies || '').trim();
-        if (data.drugAllergies === 'None') data.drugAllergies = '';
+        // Medical History & Drug Allergies & Chief Complaint (Doctor only; Staff/quick Save Patient keeps existing or blank for Doctor)
+        if (isPatientDetailsOnly) {
+            data.medicalHistory = (matchedPatient && matchedPatient.medicalHistory) ? matchedPatient.medicalHistory : '';
+            data.drugAllergies = (matchedPatient && matchedPatient.drugAllergies && matchedPatient.drugAllergies !== 'None') ? matchedPatient.drugAllergies : '';
+            data.chiefComplaint = '';
+            data.diseaseHistory = '';
+            data.doctorConsulted = (matchedPatient && C.cleanDoctor(matchedPatient.doctorConsulted)) || 'Dr. Jeswin Jose BDS';
+        } else {
+            const medSelected = medicalHistorySelect ? medicalHistorySelect.value : '';
+            const medInputVal = (data.medicalHistory || '').trim();
+            data.medicalHistory = medInputVal && medInputVal !== 'None' ? medInputVal : (medSelected && medSelected !== 'None' ? medSelected : '');
+            data.drugAllergies = (data.drugAllergies || '').trim();
+            if (data.drugAllergies === 'None') data.drugAllergies = '';
 
-        const complaintVal = (data.chiefComplaint || (chiefComplaintInput ? chiefComplaintInput.value : '') || '').trim();
-        data.chiefComplaint = complaintVal;
+            const complaintVal = (data.chiefComplaint || (chiefComplaintInput ? chiefComplaintInput.value : '') || '').trim();
+            data.chiefComplaint = complaintVal;
+            data.diseaseHistory = complaintVal;
+
+            let doc = C.cleanDoctor(data.doctorConsulted || '');
+            if (!doc && doctorSelect && doctorSelect.value && doctorSelect.value !== 'Other') {
+                doc = doctorSelect.value;
+            }
+            data.doctorConsulted = doc || 'Dr. Jeswin Jose BDS';
+        }
         data.treatment = '';
-        data.diseaseHistory = complaintVal;
         data.consultationCharge = 0;
         data.treatmentCharge = 0;
         data.treatmentNos = 1;
@@ -955,12 +1013,6 @@ document.addEventListener('DOMContentLoaded', () => {
         data.balanceRemaining = 0;
         data.paymentMode = 'Cash';
         data.invoiceNo = '';
-
-        let doc = C.cleanDoctor(data.doctorConsulted || '');
-        if (!doc && doctorSelect && doctorSelect.value && doctorSelect.value !== 'Other') {
-            doc = doctorSelect.value;
-        }
-        data.doctorConsulted = doc || 'Dr. Jeswin Jose BDS';
 
         // Save locally immediately as Pending for Doctor
         C.upsertLocalPatient(data, null);
@@ -1015,9 +1067,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         resetRegistrationForm();
 
-        submitBtn.disabled = false;
-        btnText.style.display = 'block';
-        btnLoader.style.display = 'none';
+        setFormSubmitting(false, e.submitter);
     });
 
     let _formMsgTimer = null;

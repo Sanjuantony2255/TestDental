@@ -672,6 +672,9 @@ void main() {
 
     testWidgets('RegistrationScreen captures staff intake details only without billing fields', (WidgetTester tester) async {
       final storage = StorageService();
+      await tester.runAsync(() async {
+        await storage.setUserRole('staff');
+      });
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: RegistrationScreen(storage: storage)),
       ));
@@ -1424,6 +1427,7 @@ void main() {
       final storage = StorageService();
       await tester.runAsync(() async {
         await storage.clearAllDataLocally();
+        await storage.setUserRole('staff');
       });
 
       await tester.pumpWidget(MaterialApp(
@@ -1990,7 +1994,7 @@ void main() {
       expect(pdfZero.isNotEmpty, true);
     });
 
-    testWidgets('HomeScreen and InvoiceReceiptDialog hide hospital name and developer name', (WidgetTester tester) async {
+    testWidgets('HomeScreen and InvoiceReceiptDialog show hospital name and developer name', (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final storage = StorageService();
       await storage.initialize();
@@ -1998,19 +2002,19 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: HomeScreen(storage: storage)));
       await tester.pumpAndSettle();
 
-      expect(find.text('Manjaly Dental'), findsNothing);
-      expect(find.text('Multi Speciality Dental Clinic'), findsNothing);
+      expect(find.text('Manjaly Dental'), findsOneWidget);
+      expect(find.text('Multi Speciality Dental Clinic'), findsOneWidget);
 
       final scaffoldState = tester.firstState<ScaffoldState>(find.byType(Scaffold));
       scaffoldState.openDrawer();
       await tester.pumpAndSettle();
 
-      expect(find.text('Manjaly Dental'), findsNothing);
-      expect(find.text('Multi Speciality Dental Care & Surgery'), findsNothing);
-      expect(find.text('Developed by Sanju Antony'), findsNothing);
+      expect(find.text('Manjaly Dental'), findsNWidgets(2));
+      expect(find.text('Multi Speciality Dental Care & Surgery'), findsOneWidget);
+      expect(find.text('Developed by Sanju Antony'), findsOneWidget);
 
       final sampleInv = Invoice(
-        id: 'INV-HIDE-1',
+        id: 'INV-SHOW-1',
         patientName: 'Test Patient',
         phone: '9847000001',
         doctor: 'Dr. Jeswin Jose BDS',
@@ -2024,15 +2028,15 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: InvoiceReceiptDialog(invoice: sampleInv)));
       await tester.pumpAndSettle();
 
-      expect(find.text('MANJALY MULTI SPECIALITY DENTAL CARE'), findsNothing);
-      expect(find.text('FOR MANJALY MULTI SPECIALITY DENTAL CARE'), findsNothing);
+      expect(find.text('MANJALY MULTI SPECIALITY DENTAL CARE'), findsOneWidget);
+      expect(find.text('FOR MANJALY MULTI SPECIALITY DENTAL CARE'), findsOneWidget);
       expect(find.text('ADVANCE & BALANCE DETAILS'), findsOneWidget);
 
       final html = InvoiceReceiptDialog.generatePrintableHtml(sampleInv);
       expect(html.contains('<title>Bill No :'), true);
-      expect(html.contains('- Manjaly Dental Care</title>'), false);
-      expect(html.contains('.clinic-name {'), true);
-      expect(html.contains('display: none'), true);
+      expect(html.contains('MANJALY MULTI SPECIALITY DENTAL CARE'), true);
+      expect(html.contains('FOR MANJALY MULTI SPECIALITY DENTAL CARE'), true);
+      expect(html.contains('.clinic-name { font-size: 19px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; margin: 0 0 6px 0; color: #000; font-family: Arial, sans-serif; }'), true);
     });
 
     testWidgets('DoctorScreen and PatientsScreen show latest patient first and AdvanceBalanceScreen shows resolved amounts', (WidgetTester tester) async {
@@ -2367,6 +2371,185 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Total Advance Paid'), findsOneWidget);
       expect(find.text('Total Balance Due'), findsOneWidget);
+    });
+
+    testWidgets('AdvanceBalanceScreen Balance Paid settles balance, updates Accounts, and regenerates invoice', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = StorageService();
+      await storage.initialize();
+      await storage.clearAllDataLocally();
+
+      final todayYmd = DateTime.now().toIso8601String().substring(0, 10);
+      await storage.saveInvoice(
+        Invoice(
+          id: 'INV-BAL-SETTLE-1',
+          patientName: 'Balance Patient',
+          phone: '9847001122',
+          doctor: 'Dr. Jeswin Jose BDS',
+          date: todayYmd,
+          opNumber: 'OP-2612-2001',
+          treatmentCharge: 1000.0,
+          treatment: 'RCT',
+          totalAmount: 1000.0,
+          advancePayment: 400.0,
+          balanceRemaining: 600.0,
+          paymentMode: 'Pending',
+        ),
+      );
+
+      await tester.pumpWidget(MaterialApp(home: AdvanceBalanceScreen(storage: storage)));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Balance Due'), findsNWidgets(2));
+      expect(find.text('Balance Paid'), findsOneWidget);
+
+      await tester.tap(find.text('Balance Paid'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Settle Balance Payment'), findsOneWidget);
+      // Select UPI / Online mode
+      await tester.tap(find.text('UPI / Online'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Confirm Balance Paid'));
+      await tester.pumpAndSettle();
+
+      // Regenerated invoice dialog opens automatically with 0.00 balance
+      expect(find.text('ADVANCE & BALANCE DETAILS'), findsOneWidget);
+      final updated = storage.resolveInvoiceWithStoredData(storage.invoices.first);
+      expect(updated.advancePayment, 1000.0);
+      expect(updated.balanceRemaining, 0.0);
+      expect(updated.paymentMode, 'UPI / Online');
+
+      // Accounts summary reflects UPI / Online instead of Pending
+      final summary = storage.getAccountsSummary('today');
+      expect((summary['upiTotal'] as double), 1000.0);
+      expect((summary['pendingTotal'] as double), 0.0);
+    });
+
+    testWidgets('Staff sees only Patient Details + Save Patient button, while Doctor sees Medical & Clinical Assessment onwards', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = StorageService();
+      await storage.initialize();
+      await storage.clearAllDataLocally();
+      await storage.setUserRole('staff');
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: RegistrationScreen(storage: storage)),
+      ));
+      await tester.pumpAndSettle();
+
+      // Staff sees Patient Details & Save button, NOT Medical & Clinical Assessment onwards
+      expect(find.text('1. Patient Demographics & Contact'), findsOneWidget);
+      expect(find.text('Save Patient Details'), findsOneWidget);
+      expect(find.text('2. Medical & Clinical Assessment'), findsNothing);
+      expect(find.text('Systemic Medical Condition'), findsNothing);
+      expect(find.text('Drug Allergies (e.g. Penicillin, NSAIDs)'), findsNothing);
+      expect(find.text('Chief Complaint'), findsNothing);
+      expect(find.text('Attending Doctor *'), findsNothing);
+
+      // Switching to Doctor role immediately reveals pre-assessment Save Patient button AND Section 2 onwards
+      await tester.runAsync(() async {
+        await storage.setUserRole('doctor');
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Save Patient'), findsOneWidget);
+      expect(find.text('2. Medical & Clinical Assessment'), findsOneWidget);
+      expect(find.text('Save Patient & Assessment'), findsOneWidget);
+      expect(find.text('Attending Doctor *'), findsOneWidget);
+
+      // Verify Save Patient button sits ABOVE 2. Medical & Clinical Assessment
+      final savePatientY = tester.getTopLeft(find.text('Save Patient')).dy;
+      final medSectionY = tester.getTopLeft(find.text('2. Medical & Clinical Assessment')).dy;
+      final saveAssessmentY = tester.getTopLeft(find.text('Save Patient & Assessment')).dy;
+      expect(savePatientY < medSectionY, true);
+      expect(medSectionY < saveAssessmentY, true);
+
+      // Switching back to Staff hides Medical & Clinical Assessment onwards again
+      await tester.runAsync(() async {
+        await storage.setUserRole('staff');
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('2. Medical & Clinical Assessment'), findsNothing);
+      expect(find.text('Save Patient Details'), findsOneWidget);
+    });
+
+    testWidgets('Doctor can enter and save Medical & Clinical Assessment inside DoctorScreen for Staff-registered patient', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = StorageService();
+      await storage.initialize();
+      await storage.clearAllDataLocally();
+      await storage.setUserRole('doctor');
+
+      await tester.runAsync(() async {
+        await storage.savePatient(Patient(
+          id: 'PAT-STF-1',
+          opNumber: 'OP-2612-8801',
+          name: 'Kavitha StaffIntake',
+          phone: '9847008801',
+          age: 28,
+          gender: 'Female',
+          doctor: 'Dr. Jeswin Jose BDS (Doctor)',
+          registrationDate: '2026-12-17',
+          visits: [
+            VisitRecord(
+              visitId: 'VIS-STF-1',
+              date: '2026-12-17',
+              appointmentDate: '2026-12-17',
+              doctor: 'Dr. Jeswin Jose BDS (Doctor)',
+              notes: '',
+              chiefComplaint: '',
+              invoiceId: '',
+              status: 'Pending',
+              amount: 0.0,
+            ),
+          ],
+        ));
+      });
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: DoctorScreen(storage: storage)),
+      ));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -320));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('View').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Medical & Clinical Assessment'), findsOneWidget);
+      expect(find.text('Save Assessment'), findsOneWidget);
+
+      final medDropdown = find.widgetWithText(DropdownButtonFormField<String>, 'Systemic Medical Condition');
+      await tester.ensureVisible(medDropdown);
+      await tester.tap(medDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Diabetes').last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Drug Allergies (e.g. Penicillin, NSAIDs)'),
+        'Penicillin',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Chief Complaint / Clinical Findings'),
+        'Molar sensitivity',
+      );
+      await tester.pump();
+
+      final saveAssessBtn = find.text('Save Assessment');
+      await tester.ensureVisible(saveAssessBtn);
+      await tester.runAsync(() async {
+        await tester.tap(saveAssessBtn);
+        await Future.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pumpAndSettle();
+
+      expect(storage.patients.first.medicalHistory, 'Diabetes');
+      expect(storage.patients.first.drugAllergies, 'Penicillin');
+      expect(storage.patients.first.visits.first.chiefComplaint, 'Molar sensitivity');
     });
   });
 }

@@ -1269,6 +1269,7 @@
                 if (srcAge && (!target.age || srcIsNewer)) target.age = srcAge;
                 if (src.gender && (!target.gender || target.gender === 'Not Specified' || srcIsNewer)) target.gender = src.gender;
                 if (src.medicalHistory && (!target.medicalHistory || srcIsNewer)) target.medicalHistory = src.medicalHistory;
+                if (src.drugAllergies && (!target.drugAllergies || srcIsNewer)) target.drugAllergies = src.drugAllergies;
                 if (src.diseaseHistory && (!target.diseaseHistory || srcIsNewer)) target.diseaseHistory = src.diseaseHistory;
                 const srcDoc = cleanDoctor(src.doctorConsulted || src.doctor);
                 if (srcDoc && (!target.doctorConsulted || srcIsNewer)) target.doctorConsulted = srcDoc;
@@ -2216,6 +2217,7 @@
         if (!payload) return;
         const list = readJsonStorage(STORAGE_KEYS.pendingSync, []);
         const key = (payload.action === 'updatePatientVisitStatus' ? `status_${payload.visitId || payload.invoiceNo || payload.opNumber || payload.phone}` : '') ||
+            (payload.action === 'saveClinicalAssessment' ? `assess_${payload.visitId || payload.invoiceNo || payload.opNumber || payload.phone}` : '') ||
             (payload.action === 'generateInvoice' ? `inv_${cleanInvKey(payload.invoiceNo || '')}` : '') ||
             (payload.action === 'updatePatientAppointmentDate' ? `appt_${payload.visitId || payload.invoiceNo || payload.opNumber || payload.phone}` : '') ||
             payload.visitId ||
@@ -2223,6 +2225,7 @@
             `${payload.fullName || ''}_${payload.phone || ''}_${payload.timestamp || ''}`;
         const idx = list.findIndex(item => {
             const k = (item.action === 'updatePatientVisitStatus' ? `status_${item.visitId || item.invoiceNo || item.opNumber || item.phone}` : '') ||
+                (item.action === 'saveClinicalAssessment' ? `assess_${item.visitId || item.invoiceNo || item.opNumber || item.phone}` : '') ||
                 (item.action === 'generateInvoice' ? `inv_${cleanInvKey(item.invoiceNo || '')}` : '') ||
                 (item.action === 'updatePatientAppointmentDate' ? `appt_${item.visitId || item.invoiceNo || item.opNumber || item.phone}` : '') ||
                 item.visitId ||
@@ -2251,7 +2254,7 @@
                 try { json = JSON.parse(txt); } catch (_) {}
                 if (json && json.status === 'success') {
                     const retInv = json.invoice || {};
-                    if (item.action !== 'updatePatientVisitStatus' && item.action !== 'updatePatientAppointmentDate') {
+                    if (item.action !== 'updatePatientVisitStatus' && item.action !== 'updatePatientAppointmentDate' && item.action !== 'saveClinicalAssessment') {
                         const retOp = retInv.opNumber || json.opNumber || item.opNumber;
                         const hasInv = Boolean(retInv.invoiceNo) && !item.staffIntakeOnly;
                         if (retOp) {
@@ -2367,7 +2370,7 @@
             // Include only unsynced pending offline registrations when cloud is reachable;
             // otherwise fall back to full local cache so sheet edits/deletions reflect cleanly.
             const pendingPatients = Array.isArray(pendingList)
-                ? pendingList.filter(p => p && p.action !== 'updatePatientVisitStatus' && p.action !== 'updatePatientAppointmentDate')
+                ? pendingList.filter(p => p && p.action !== 'updatePatientVisitStatus' && p.action !== 'updatePatientAppointmentDate' && p.action !== 'saveClinicalAssessment')
                 : [];
             const pendingInvoices = pendingPatients
                 .filter(p => !p.staffIntakeOnly && (parseNum(p.totalAmount) > 0 || p.invoiceNo))
@@ -2573,7 +2576,7 @@
         body { font-family: Arial, Helvetica, sans-serif; color: #000; background: #fff; margin: 0; padding: 24px; -webkit-print-color-adjust: exact; print-color-adjust: exact; ${bwCss} }
         .invoice-box { max-width: 720px; margin: 0 auto; background: #fff; }
         .inv-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 22px; }
-        .clinic-name { font-size: 19px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; margin: 0 0 6px 0; color: #000; display: none; }
+        .clinic-name { font-size: 19px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; margin: 0 0 6px 0; color: #000; }
         .clinic-address { font-size: 12.5px; color: #111; margin-bottom: 4px; }
         .clinic-mobile { font-size: 12.5px; font-weight: 600; color: #111; }
         .clinic-logo { width: 88px; height: 88px; object-fit: contain; }
@@ -2597,7 +2600,7 @@
         .adv-bal-val { font-weight: 800; }
         .inv-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 24px; padding: 0 8px; }
         .hosp-seal-img { width: 105px; height: 105px; object-fit: contain; }
-        .center-text-col { flex: 1; text-align: center; font-size: 12px; font-weight: 700; color: #000; padding: 0 12px; text-transform: uppercase; display: none; }
+        .center-text-col { flex: 1; text-align: center; font-size: 12px; font-weight: 700; color: #000; padding: 0 12px; text-transform: uppercase; }
         .doctor-col { width: 170px; text-align: center; display: flex; flex-direction: column; align-items: center; }
         .sign-img { max-height: 52px; max-width: 115px; object-fit: contain; }
         .drseal-img { max-height: 55px; max-width: 140px; object-fit: contain; margin-top: 4px; }
@@ -2975,6 +2978,121 @@ Thank you!
 
         queuePendingRegistration(fullPayload);
         return { ok: true, synced: false, invoice: localInv, visitId: fullPayload.visitId, visitStatus };
+    }
+
+    async function saveClinicalAssessment(payload = {}) {
+        const visitId = String(payload.visitId || '').trim();
+        const invoiceNo = String(payload.invoiceNo || '').trim();
+        const targetInvKey = cleanInvKey(invoiceNo);
+        const normVisitDate = normalizeYmd(payload.visitDate || payload.appointmentDate || payload.date || '');
+        const docName = cleanDoctor(payload.doctorConsulted || payload.doctor || '') || 'Dr. Jeswin Jose BDS';
+        const medHist = String(payload.medicalHistory || '').trim();
+        const allergies = String(payload.drugAllergies || '').trim();
+        const complaint = String(payload.chiefComplaint || '').trim();
+
+        const patients = readJsonStorage(STORAGE_KEYS.patients, []);
+        const idx = patients.findIndex(p => samePatientIdentity(p, {
+            opNumber: payload.opNumber || '',
+            phone: payload.phone || '',
+            fullName: payload.fullName || ''
+        }));
+        if (idx >= 0) {
+            const pat = patients[idx];
+            const visits = Array.isArray(pat.visits) ? [...pat.visits] : [];
+            let vIdx = -1;
+            if (visitId) vIdx = visits.findIndex(v => v.visitId === visitId);
+            if (vIdx < 0 && !isPlaceholderInvKey(targetInvKey)) {
+                vIdx = visits.findIndex(v => cleanInvKey(v.invoiceNo) === targetInvKey);
+            }
+            if (vIdx < 0 && normVisitDate) {
+                vIdx = visits.findIndex(v => normalizeYmd(v.appointmentDate || v.date || v.timestamp) === normVisitDate);
+            }
+            if (vIdx < 0 && typeof payload.visitIndex === 'number' && payload.visitIndex >= 0 && payload.visitIndex < visits.length) {
+                vIdx = payload.visitIndex;
+            }
+            if (vIdx < 0 && visits.length > 0) vIdx = 0;
+            if (vIdx >= 0) {
+                visits[vIdx] = {
+                    ...visits[vIdx],
+                    doctorConsulted: docName,
+                    medicalHistory: medHist,
+                    drugAllergies: allergies,
+                    chiefComplaint: complaint,
+                    diseaseHistory: complaint || visits[vIdx].diseaseHistory || ''
+                };
+            }
+            patients[idx] = {
+                ...pat,
+                doctorConsulted: docName,
+                medicalHistory: medHist,
+                drugAllergies: allergies,
+                chiefComplaint: complaint,
+                diseaseHistory: complaint || pat.diseaseHistory || '',
+                visits
+            };
+            writeJsonStorage(STORAGE_KEYS.patients, patients.slice(0, 300));
+        }
+
+        const intakes = readJsonStorage(STORAGE_KEYS.pendingIntakes, []);
+        if (Array.isArray(intakes) && intakes.length > 0) {
+            let changed = false;
+            const updatedIntakes = intakes.map(it => {
+                if (!it) return it;
+                const matchVid = visitId && it.visitId && it.visitId === visitId;
+                const matchPat = samePatientIdentity(it, {
+                    opNumber: payload.opNumber || '',
+                    phone: payload.phone || '',
+                    fullName: payload.fullName || ''
+                });
+                if (matchVid || matchPat) {
+                    changed = true;
+                    return {
+                        ...it,
+                        doctorConsulted: docName,
+                        medicalHistory: medHist,
+                        drugAllergies: allergies,
+                        chiefComplaint: complaint,
+                        diseaseHistory: complaint || it.diseaseHistory || ''
+                    };
+                }
+                return it;
+            });
+            if (changed) writeJsonStorage(STORAGE_KEYS.pendingIntakes, updatedIntakes);
+        }
+
+        _lastSyncData = null;
+        _lastSyncAt = 0;
+
+        const uploadBody = {
+            action: 'saveClinicalAssessment',
+            visitId,
+            invoiceNo: !isPlaceholderInvKey(targetInvKey) ? invoiceNo : '',
+            opNumber: payload.opNumber || '',
+            phone: payload.phone || '',
+            fullName: payload.fullName || '',
+            visitDate: normVisitDate,
+            doctorConsulted: docName,
+            medicalHistory: medHist,
+            drugAllergies: allergies,
+            chiefComplaint: complaint
+        };
+
+        try {
+            const res = await fetchWithTimeout(SCRIPT_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(uploadBody)
+            }, 12000);
+            const txt = await res.text();
+            let json = null;
+            try { json = JSON.parse(txt); } catch (_) {}
+            if (json && json.status === 'success') {
+                return { ok: true, synced: json.updated !== false };
+            }
+        } catch (_) {}
+
+        queuePendingRegistration(uploadBody);
+        return { ok: true, synced: false };
     }
 
     async function updatePatientVisitStatus({
@@ -3486,6 +3604,7 @@ Thank you!
         renderInvoiceModalContent,
         saveInvoiceOnlineAndLocal,
         completePatientTreatment,
+        saveClinicalAssessment,
         updatePatientVisitStatus,
         updatePatientAppointmentDate,
         syncIntakeAppointmentToSchedule,

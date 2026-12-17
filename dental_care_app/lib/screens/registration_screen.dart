@@ -47,6 +47,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   final _chiefComplaintController = TextEditingController();
   final _drugAllergiesController = TextEditingController();
   bool _isSubmitting = false;
+  bool _requireAssessmentValidation = false;
 
   @override
   void initState() {
@@ -539,9 +540,11 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     );
   }
 
-  Future<void> _submitForm() async {
+  Future<void> _submitForm({bool patientDetailsOnly = false}) async {
+    _requireAssessmentValidation = !patientDetailsOnly && widget.storage.hasDoctorAccess;
     if (!_formKey.currentState!.validate()) return;
 
+    final isPatientOnly = patientDetailsOnly || !widget.storage.hasDoctorAccess;
     setState(() => _isSubmitting = true);
 
     final now = DateTime.now();
@@ -645,13 +648,15 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             ? 'PAT-$opNumber'
             : 'PAT-${DateFormat('ddHHmm').format(now)}');
 
-    final effectiveDoctor = _doctor == 'Other (Type Manually)'
-        ? (_manualDoctorController.text.trim().isNotEmpty
-            ? _manualDoctorController.text.trim()
-            : 'Attending Doctor')
-        : _doctor;
+    final effectiveDoctor = isPatientOnly
+        ? (existing.id.isNotEmpty && existing.doctor.isNotEmpty ? existing.doctor : kClinicDoctors[0])
+        : (_doctor == 'Other (Type Manually)'
+            ? (_manualDoctorController.text.trim().isNotEmpty
+                ? _manualDoctorController.text.trim()
+                : 'Attending Doctor')
+            : _doctor);
 
-    final complaintVal = _chiefComplaintController.text.trim();
+    final complaintVal = isPatientOnly ? '' : _chiefComplaintController.text.trim();
 
     final newVisit = VisitRecord(
       visitId: visitId,
@@ -670,11 +675,16 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     final effectiveGender = _gender == 'Other' && _manualGenderController.text.trim().isNotEmpty
         ? _manualGenderController.text.trim()
         : _gender;
-    final effectiveMedHistory = _medicalHistory == 'No Significant Medical History'
-        ? ''
-        : (_medicalHistory == 'Other Condition (Enter Manually)'
-            ? _manualMedicalHistoryController.text.trim()
-            : _medicalHistory);
+    final effectiveMedHistory = isPatientOnly
+        ? (existing.id.isNotEmpty ? existing.medicalHistory : '')
+        : (_medicalHistory == 'No Significant Medical History'
+            ? ''
+            : (_medicalHistory == 'Other Condition (Enter Manually)'
+                ? _manualMedicalHistoryController.text.trim()
+                : _medicalHistory));
+    final effectiveAllergies = isPatientOnly
+        ? (existing.id.isNotEmpty ? existing.drugAllergies : '')
+        : _drugAllergiesController.text.trim();
 
     final patient = Patient(
       id: patientId,
@@ -687,7 +697,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       address: _addressController.text.trim(),
       doctor: effectiveDoctor,
       medicalHistory: effectiveMedHistory,
-      drugAllergies: _drugAllergiesController.text.trim(),
+      drugAllergies: effectiveAllergies,
       diseaseHistory: complaintVal,
       registrationDate: selectedDateStr,
       totalVisits: 1,
@@ -997,8 +1007,11 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
 
   @override
   Widget build(BuildContext context) {
-
-    return Scaffold(
+    return AnimatedBuilder(
+      animation: widget.storage,
+      builder: (context, _) {
+        final hasDoctorAccess = widget.storage.hasDoctorAccess;
+        return Scaffold(
       body: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
         child: Form(
@@ -1048,9 +1061,11 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                             ),
                           ),
                           const SizedBox(height: 2),
-                          const Text(
-                            'Quick clinical admission, vitals & instant billing',
-                            style: TextStyle(color: Colors.white70, fontSize: 12),
+                          Text(
+                            hasDoctorAccess
+                                ? 'Patient details & medical/clinical assessment'
+                                : 'Staff intake: patient details only (Doctor handles clinical assessment)',
+                            style: const TextStyle(color: Colors.white70, fontSize: 12),
                           ),
                         ],
                       ),
@@ -1605,126 +1620,174 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
 
-              // Section 2: Clinical Information
-              _sectionTitle('2. Medical & Clinical Assessment'),
-              const SizedBox(height: 10),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
+              if (!hasDoctorAccess) ...[
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0FDFA),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF99F6E4)),
+                  ),
+                  child: const Row(
                     children: [
-                      DropdownButtonFormField<String>(
-                        initialValue: _doctor,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Attending Doctor *',
-                          prefixIcon: Icon(Icons.medical_services_outlined, size: 20),
-                        ),
-                        items: kClinicDoctors.map((d) => DropdownMenuItem(value: d, child: Text(d, overflow: TextOverflow.ellipsis))).toList(),
-                        onChanged: (v) => setState(() => _doctor = v ?? kClinicDoctors[0]),
-                      ),
-                      if (_doctor == 'Other (Type Manually)') ...[
-                        const SizedBox(height: 12),
-                        TextFormField(
-                          controller: _manualDoctorController,
-                          decoration: const InputDecoration(
-                            labelText: 'Type Doctor Name Manually *',
-                            prefixIcon: Icon(Icons.person_add_alt_outlined, size: 20),
-                            hintText: 'e.g. Dr. Jeswin Jose BDS',
-                          ),
-                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter doctor name' : null,
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      DropdownButtonFormField<String>(
-                        initialValue: _medicalHistory,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Systemic Medical Condition',
-                          prefixIcon: Icon(Icons.favorite_border, size: 20),
-                        ),
-                        items: _medicalHistoryOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
-                        onChanged: (v) => setState(() => _medicalHistory = v ?? 'No Significant Medical History'),
-                      ),
-                      if (_medicalHistory == 'Other Condition (Enter Manually)') ...[
-                        const SizedBox(height: 12),
-                        TextFormField(
-                          controller: _manualMedicalHistoryController,
-                          decoration: const InputDecoration(
-                            labelText: 'Type Medical Condition Manually',
-                            prefixIcon: Icon(Icons.edit_note_outlined, size: 20),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _drugAllergiesController,
-                        decoration: const InputDecoration(
-                          labelText: 'Drug Allergies (e.g. Penicillin, NSAIDs)',
-                          prefixIcon: Icon(Icons.warning_amber_rounded, size: 20),
-                          hintText: 'Enter allergies (if any)',
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextFormField(
-                        controller: _chiefComplaintController,
-                        maxLines: 2,
-                        decoration: const InputDecoration(
-                          labelText: 'Chief Complaint',
-                          prefixIcon: Icon(Icons.edit_note_outlined, size: 20),
-                          hintText: 'Enter chief complaint (e.g. Toothache, Cavity, Bleeding gums)',
+                      Icon(Icons.person_outline_rounded, color: AppTheme.primaryDark, size: 20),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Staff Intake: Save patient details here. Medical & Clinical Assessment, treatments & billing are handled by the Doctor.',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.primaryDark),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
+                const SizedBox(height: 14),
+              ],
 
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF0FDFA),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF99F6E4)),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.medical_services_outlined, color: AppTheme.primaryDark, size: 20),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Staff Intake: Save patient details here. The Doctor will enter treatments, billing & generate invoice on the Doctor page.',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.primaryDark),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-
-              // Action Button (Save for Staff)
+              // Save Patient Button (Before Medical & Clinical Assessment)
               ElevatedButton.icon(
-                onPressed: _isSubmitting ? null : _submitForm,
+                onPressed: _isSubmitting ? null : () => _submitForm(patientDetailsOnly: true),
                 icon: _isSubmitting
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                     : const Icon(Icons.save_rounded, size: 20),
                 label: Text(
                   _isSubmitting
                       ? 'Saving...'
-                      : (_isRevisit ? 'Save Revisit Details' : 'Save Patient Details'),
+                      : (hasDoctorAccess
+                          ? (_isRevisit ? 'Save Revisit Patient' : 'Save Patient')
+                          : (_isRevisit ? 'Save Revisit Details' : 'Save Patient Details')),
                 ),
                 style: ElevatedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 16),
                 ),
               ),
+
+              if (hasDoctorAccess) ...[
+                const SizedBox(height: 22),
+
+                // Section 2: Clinical Information (Doctor Only)
+                _sectionTitle('2. Medical & Clinical Assessment'),
+                const SizedBox(height: 10),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        DropdownButtonFormField<String>(
+                          initialValue: _doctor,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Attending Doctor *',
+                            prefixIcon: Icon(Icons.medical_services_outlined, size: 20),
+                          ),
+                          items: kClinicDoctors.map((d) => DropdownMenuItem(value: d, child: Text(d, overflow: TextOverflow.ellipsis))).toList(),
+                          onChanged: (v) => setState(() => _doctor = v ?? kClinicDoctors[0]),
+                        ),
+                        if (_doctor == 'Other (Type Manually)') ...[
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _manualDoctorController,
+                            decoration: const InputDecoration(
+                              labelText: 'Type Doctor Name Manually *',
+                              prefixIcon: Icon(Icons.person_add_alt_outlined, size: 20),
+                              hintText: 'e.g. Dr. Jeswin Jose BDS',
+                            ),
+                            validator: (v) => (_requireAssessmentValidation && (v == null || v.trim().isEmpty)) ? 'Enter doctor name' : null,
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        DropdownButtonFormField<String>(
+                          initialValue: _medicalHistory,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Systemic Medical Condition',
+                            prefixIcon: Icon(Icons.favorite_border, size: 20),
+                          ),
+                          items: _medicalHistoryOptions.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))).toList(),
+                          onChanged: (v) => setState(() => _medicalHistory = v ?? 'No Significant Medical History'),
+                        ),
+                        if (_medicalHistory == 'Other Condition (Enter Manually)') ...[
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _manualMedicalHistoryController,
+                            decoration: const InputDecoration(
+                              labelText: 'Type Medical Condition Manually',
+                              prefixIcon: Icon(Icons.edit_note_outlined, size: 20),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _drugAllergiesController,
+                          decoration: const InputDecoration(
+                            labelText: 'Drug Allergies (e.g. Penicillin, NSAIDs)',
+                            prefixIcon: Icon(Icons.warning_amber_rounded, size: 20),
+                            hintText: 'Enter allergies (if any)',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _chiefComplaintController,
+                          maxLines: 2,
+                          decoration: const InputDecoration(
+                            labelText: 'Chief Complaint',
+                            prefixIcon: Icon(Icons.edit_note_outlined, size: 20),
+                            hintText: 'Enter chief complaint (e.g. Toothache, Cavity, Bleeding gums)',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0FDFA),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF99F6E4)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.medical_services_outlined, color: AppTheme.primaryDark, size: 20),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Doctor Assessment: Save Medical & Clinical Assessment here, or enter treatments, billing & generate invoice on the Doctor page.',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.primaryDark),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Action Button (Doctor Save with Assessment)
+                ElevatedButton.icon(
+                  onPressed: _isSubmitting ? null : () => _submitForm(patientDetailsOnly: false),
+                  icon: _isSubmitting
+                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      : const Icon(Icons.save_rounded, size: 20),
+                  label: Text(
+                    _isSubmitting
+                        ? 'Saving...'
+                        : (_isRevisit ? 'Save Revisit & Assessment' : 'Save Patient & Assessment'),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                  ),
+                ),
+              ],
               const SizedBox(height: 24),
             ],
           ),
         ),
       ),
+    );
+      },
     );
   }
 

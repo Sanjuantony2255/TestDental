@@ -51,6 +51,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const docDoctorSelect = document.getElementById('docDoctorSelect');
     const docCustomDoctorGroup = document.getElementById('docCustomDoctorGroup');
     const docDoctorCustomInput = document.getElementById('docDoctorCustomInput');
+    const docMedicalHistorySelect = document.getElementById('docMedicalHistorySelect');
+    const docMedicalHistoryInput = document.getElementById('docMedicalHistoryInput');
+    const docDrugAllergiesInput = document.getElementById('docDrugAllergiesInput');
     const docChiefComplaintInput = document.getElementById('docChiefComplaintInput');
     const docQuickTreatments = document.getElementById('docQuickTreatments');
     const docTreatmentInput = document.getElementById('docTreatmentInput');
@@ -72,6 +75,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const docBalanceRemaining = document.getElementById('docBalanceRemaining');
     const docBillingNotes = document.getElementById('docBillingNotes');
     const docDisplayTotal = document.getElementById('docDisplayTotal');
+    const docModalSaveAssessmentBtn = document.getElementById('docModalSaveAssessmentBtn');
     const docModalGenerateInvoiceBtn = document.getElementById('docModalGenerateInvoiceBtn');
     const docModalMarkCompletedBtn = document.getElementById('docModalMarkCompletedBtn');
     const docModalRemoveQueueBtn = document.getElementById('docModalRemoveQueueBtn');
@@ -761,6 +765,27 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    if (docMedicalHistorySelect && docMedicalHistoryInput) {
+        docMedicalHistorySelect.addEventListener('change', () => {
+            const sel = docMedicalHistorySelect.value;
+            if (sel === 'Other') {
+                docMedicalHistoryInput.value = '';
+                docMedicalHistoryInput.placeholder = 'Specify medical condition...';
+                docMedicalHistoryInput.focus();
+            } else {
+                docMedicalHistoryInput.value = sel;
+            }
+        });
+    }
+
+    function getEffectiveDocMedicalHistory() {
+        const inp = (docMedicalHistoryInput?.value || '').trim();
+        if (inp && inp !== 'None' && inp !== 'No Significant Medical History') return inp;
+        const sel = (docMedicalHistorySelect?.value || '').trim();
+        if (sel && sel !== 'Other' && sel !== 'None') return sel;
+        return '';
+    }
+
     // Open View Modal for a Patient Visit
     function openDoctorViewModal(item) {
         activeEntry = item;
@@ -815,6 +840,20 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        const medHistRaw = String(v.medicalHistory || p.medicalHistory || '').trim();
+        const medClean = (medHistRaw && medHistRaw !== 'None' && medHistRaw !== 'No Significant Medical History') ? medHistRaw : '';
+        if (docMedicalHistoryInput) docMedicalHistoryInput.value = medClean;
+        if (docMedicalHistorySelect) {
+            if (!medClean) {
+                docMedicalHistorySelect.value = '';
+            } else {
+                const hasOpt = Array.from(docMedicalHistorySelect.options).some(o => o.value === medClean);
+                docMedicalHistorySelect.value = hasOpt ? medClean : 'Other';
+            }
+        }
+        const allergiesClean = (allergies && allergies.toLowerCase() !== 'none') ? allergies : '';
+        if (docDrugAllergiesInput) docDrugAllergiesInput.value = allergiesClean;
+
         if (docChiefComplaintInput) docChiefComplaintInput.value = v.chiefComplaint || v.diseaseHistory || '';
         const existingTreat = (status === 'Pending' && !v.treatment) ? '' : (v.treatment || '');
         if (docTreatmentInput) docTreatmentInput.value = existingTreat;
@@ -867,7 +906,66 @@ document.addEventListener('DOMContentLoaded', () => {
             C.parseCustomCharges(v.customCharges).forEach(cc => addCustomChargeRow(cc.title, cc.amount));
         }
 
-        if (docModalMarkCompletedBtn) {
+        if (docModalSaveAssessmentBtn) {
+        docModalSaveAssessmentBtn.addEventListener('click', async () => {
+            if (!activeEntry) return;
+            const p = activeEntry.patient;
+            const v = activeEntry.visit;
+            const medHistoryVal = getEffectiveDocMedicalHistory();
+            const allergiesVal = (docDrugAllergiesInput?.value || '').trim();
+            const complaint = (docChiefComplaintInput?.value || '').trim();
+            const docName = (docDoctorSelect?.value === 'Other'
+                ? (docDoctorCustomInput?.value || '').trim()
+                : docDoctorSelect?.value) || 'Dr. Jeswin Jose BDS';
+
+            docModalSaveAssessmentBtn.disabled = true;
+            docModalSaveAssessmentBtn.textContent = 'Saving...';
+            try {
+                const res = await C.saveClinicalAssessment({
+                    visitId: v.visitId || '',
+                    invoiceNo: v.invoiceNo || '',
+                    opNumber: p.opNumber || '',
+                    phone: p.phone || '',
+                    fullName: p.fullName || '',
+                    visitDate: activeEntry.visitDateYmd || C.normalizeYmd(v.appointmentDate || v.date || v.timestamp || p.latestVisit),
+                    visitIndex: typeof activeEntry.visitIndex === 'number' ? activeEntry.visitIndex : -1,
+                    doctorConsulted: docName,
+                    medicalHistory: medHistoryVal,
+                    drugAllergies: allergiesVal,
+                    chiefComplaint: complaint
+                });
+
+                const snap = C.getCachedSnapshot();
+                allPatientsList = snap.patients || allPatientsList;
+                queueItems = buildQueueItems(allPatientsList);
+                populateDoctorFilterDropdown(queueItems);
+                updateCounters(queueItems);
+                renderQueueList();
+
+                if (docSumMed) docSumMed.textContent = medHistoryVal || 'None reported';
+                if (docSumComplaint) docSumComplaint.textContent = complaint || 'None recorded';
+                if (docSumAllergyBox && docSumAllergyText) {
+                    if (allergiesVal && allergiesVal.toLowerCase() !== 'none') {
+                        docSumAllergyText.textContent = allergiesVal;
+                        docSumAllergyBox.style.display = 'block';
+                    } else {
+                        docSumAllergyBox.style.display = 'none';
+                    }
+                }
+
+                showToast(
+                    res.synced ? 'Assessment Saved & Synced 🩺' : 'Assessment Saved Locally 🩺',
+                    `Clinical assessment updated for ${p.fullName || 'Patient'}.`,
+                    res.synced ? 'success' : 'info'
+                );
+            } finally {
+                docModalSaveAssessmentBtn.disabled = false;
+                docModalSaveAssessmentBtn.innerHTML = '<span>💾</span> Save Assessment';
+            }
+        });
+    }
+
+    if (docModalMarkCompletedBtn) {
             docModalMarkCompletedBtn.disabled = (status === 'Completed');
             docModalMarkCompletedBtn.innerHTML = status === 'Completed'
                 ? '<span>✅</span> Completed'
@@ -901,6 +999,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const rawTreat = (docTreatmentInput?.value || '').trim();
             const treatName = (rawTreat && !isManualTreatmentOption(rawTreat)) ? rawTreat : customTreatTyped;
             const complaint = (docChiefComplaintInput?.value || '').trim();
+            const medHistoryVal = getEffectiveDocMedicalHistory();
+            const allergiesVal = (docDrugAllergiesInput?.value || '').trim();
             const docName = (docDoctorSelect?.value === 'Other'
                 ? (docDoctorCustomInput?.value || '').trim()
                 : docDoctorSelect?.value) || 'Dr. Jeswin Jose BDS';
@@ -949,8 +1049,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     age: p.age || '',
                     dob: p.dob || '',
                     gender: p.gender || '',
-                    medicalHistory: p.medicalHistory || '',
-                    drugAllergies: p.drugAllergies || '',
+                    medicalHistory: medHistoryVal,
+                    drugAllergies: allergiesVal,
                     chiefComplaint: complaint,
                     diseaseHistory: complaint && treatName ? `${complaint} - ${treatName}` : (treatName || complaint),
                     doctorConsulted: docName,
@@ -1073,6 +1173,65 @@ document.addEventListener('DOMContentLoaded', () => {
             'success'
         );
         return true;
+    }
+
+    if (docModalSaveAssessmentBtn) {
+        docModalSaveAssessmentBtn.addEventListener('click', async () => {
+            if (!activeEntry) return;
+            const p = activeEntry.patient;
+            const v = activeEntry.visit;
+            const medHistoryVal = getEffectiveDocMedicalHistory();
+            const allergiesVal = (docDrugAllergiesInput?.value || '').trim();
+            const complaint = (docChiefComplaintInput?.value || '').trim();
+            const docName = (docDoctorSelect?.value === 'Other'
+                ? (docDoctorCustomInput?.value || '').trim()
+                : docDoctorSelect?.value) || 'Dr. Jeswin Jose BDS';
+
+            docModalSaveAssessmentBtn.disabled = true;
+            docModalSaveAssessmentBtn.textContent = 'Saving...';
+            try {
+                const res = await C.saveClinicalAssessment({
+                    visitId: v.visitId || '',
+                    invoiceNo: v.invoiceNo || '',
+                    opNumber: p.opNumber || '',
+                    phone: p.phone || '',
+                    fullName: p.fullName || '',
+                    visitDate: activeEntry.visitDateYmd || C.normalizeYmd(v.appointmentDate || v.date || v.timestamp || p.latestVisit),
+                    visitIndex: typeof activeEntry.visitIndex === 'number' ? activeEntry.visitIndex : -1,
+                    doctorConsulted: docName,
+                    medicalHistory: medHistoryVal,
+                    drugAllergies: allergiesVal,
+                    chiefComplaint: complaint
+                });
+
+                const snap = C.getCachedSnapshot();
+                allPatientsList = snap.patients || allPatientsList;
+                queueItems = buildQueueItems(allPatientsList);
+                populateDoctorFilterDropdown(queueItems);
+                updateCounters(queueItems);
+                renderQueueList();
+
+                if (docSumMed) docSumMed.textContent = medHistoryVal || 'None reported';
+                if (docSumComplaint) docSumComplaint.textContent = complaint || 'None recorded';
+                if (docSumAllergyBox && docSumAllergyText) {
+                    if (allergiesVal && allergiesVal.toLowerCase() !== 'none') {
+                        docSumAllergyText.textContent = allergiesVal;
+                        docSumAllergyBox.style.display = 'block';
+                    } else {
+                        docSumAllergyBox.style.display = 'none';
+                    }
+                }
+
+                showToast(
+                    res.synced ? 'Assessment Saved & Synced 🩺' : 'Assessment Saved Locally 🩺',
+                    `Clinical assessment updated for ${p.fullName || 'Patient'}.`,
+                    res.synced ? 'success' : 'info'
+                );
+            } finally {
+                docModalSaveAssessmentBtn.disabled = false;
+                docModalSaveAssessmentBtn.innerHTML = '<span>💾</span> Save Assessment';
+            }
+        });
     }
 
     if (docModalMarkCompletedBtn) {

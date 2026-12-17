@@ -1485,31 +1485,35 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
               Column(
                 children: [
                   Container(
+                    width: double.infinity,
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                     color: const Color(0xFFF0FDF4),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  const Icon(Icons.wb_sunny_outlined, size: 16, color: Color(0xFF16A34A)),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    DateFormat('EEEE, dd MMM yyyy').format(tomorrow),
-                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF166534)),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${filteredTomorrow.length} appointment${filteredTomorrow.length == 1 ? "" : "s"} scheduled',
-                                style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
-                              ),
-                            ],
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.wb_sunny_outlined, size: 16, color: Color(0xFF16A34A)),
+                                const SizedBox(width: 6),
+                                Text(
+                                  DateFormat('EEEE, dd MMM yyyy').format(tomorrow),
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Color(0xFF166534)),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${filteredTomorrow.length} appointment${filteredTomorrow.length == 1 ? "" : "s"} scheduled',
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                            ),
+                          ],
                         ),
                         Wrap(
                           spacing: 8,
@@ -1744,23 +1748,35 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                 const SizedBox(height: 8),
 
                 // Date & Time row
-                Row(
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    const Icon(Icons.access_time_rounded, size: 16, color: AppTheme.primaryTeal),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${apt.date} at ${apt.timeSlot}',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.access_time_rounded, size: 16, color: AppTheme.primaryTeal),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${apt.date} at ${apt.timeSlot}',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 14),
-                    const Icon(Icons.medical_services_outlined, size: 16, color: Color(0xFF64748B)),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        apt.doctor,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.medical_services_outlined, size: 16, color: Color(0xFF64748B)),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            apt.doctor,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -1790,63 +1806,69 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                 const SizedBox(height: 12),
 
                 // Action Bar
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.phone, size: 20, color: AppTheme.primaryTeal),
-                      tooltip: 'Call Patient',
-                      onPressed: () => _callPatient(apt.phone),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.chat, size: 20, color: Color(0xFF25D366)),
-                      tooltip: 'Send WhatsApp Reminder',
-                      onPressed: () => _sendWhatsAppReminder(apt),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.event_available_rounded, size: 20, color: Color(0xFF047857)),
-                      tooltip: 'Sync with Phone\'s Google Calendar',
-                      onPressed: () async {
-                        await _syncAppointmentToDeviceCalendar(apt);
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Syncing ${apt.patientName}\'s appointment to Phone Google Calendar...'),
-                            action: SnackBarAction(
-                              label: 'Open',
-                              textColor: Colors.white,
-                              onPressed: () => _syncAppointmentToDeviceCalendar(apt),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                    if (!isCompleted && !isCancelled) ...[
-                      OutlinedButton(
-                        onPressed: () => _openRescheduleDialog(apt),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          textStyle: const TextStyle(fontSize: 12),
-                        ),
-                        child: const Text('Reschedule'),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    runSpacing: 6,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.phone, size: 20, color: AppTheme.primaryTeal),
+                        tooltip: 'Call Patient',
+                        onPressed: () => _callPatient(apt.phone),
                       ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
+                      IconButton(
+                        icon: const Icon(Icons.chat, size: 20, color: Color(0xFF25D366)),
+                        tooltip: 'Send WhatsApp Reminder',
+                        onPressed: () => _sendWhatsAppReminder(apt),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.event_available_rounded, size: 20, color: Color(0xFF047857)),
+                        tooltip: 'Sync with Phone\'s Google Calendar',
                         onPressed: () async {
-                          await widget.storage.updateAppointmentStatus(apt.id, 'Completed');
+                          await _syncAppointmentToDeviceCalendar(apt);
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Marked as Completed')),
+                            SnackBar(
+                              content: Text('Syncing ${apt.patientName}\'s appointment to Phone Google Calendar...'),
+                              action: SnackBarAction(
+                                label: 'Open',
+                                textColor: Colors.white,
+                                onPressed: () => _syncAppointmentToDeviceCalendar(apt),
+                              ),
+                            ),
                           );
                         },
-                        style: ElevatedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          textStyle: const TextStyle(fontSize: 12),
-                        ),
-                        child: const Text('Complete'),
                       ),
+                      if (!isCompleted && !isCancelled) ...[
+                        OutlinedButton(
+                          onPressed: () => _openRescheduleDialog(apt),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            textStyle: const TextStyle(fontSize: 12),
+                          ),
+                          child: const Text('Reschedule'),
+                        ),
+                        const SizedBox(width: 4),
+                        ElevatedButton(
+                          onPressed: () async {
+                            await widget.storage.updateAppointmentStatus(apt.id, 'Completed');
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Marked as Completed')),
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            textStyle: const TextStyle(fontSize: 12),
+                          ),
+                          child: const Text('Complete'),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ],
             ),

@@ -336,7 +336,7 @@
                 <!-- Treatment & Billing Form (Entered by Doctor) -->
                 <form id="doctorTreatmentForm" class="patient-form" style="gap: 1rem;">
                     <div class="form-section" style="padding: 1.2rem;">
-                        <h2 style="margin-bottom: 0.9rem;"><span class="icon">🩺</span> Treatment Details (Doctor Entry)</h2>
+                        <h2 style="margin-bottom: 0.9rem;"><span class="icon">🩺</span> Medical &amp; Clinical Assessment &amp; Treatments (Doctor Entry)</h2>
                         <div class="input-grid">
                             <div class="input-group">
                                 <select id="docDoctorSelect">
@@ -357,6 +357,30 @@
                             <div class="input-group" id="docCustomDoctorGroup" style="display: none;">
                                 <input type="text" id="docDoctorCustomInput" placeholder=" ">
                                 <label for="docDoctorCustomInput">Doctor Name</label>
+                            </div>
+                            <div class="input-group">
+                                <select id="docMedicalHistorySelect">
+                                    <option value="">No Significant Medical History</option>
+                                    <option value="Diabetes">Diabetes Mellitus</option>
+                                    <option value="Hypertension">Hypertension (High BP)</option>
+                                    <option value="Diabetes & Hypertension">Diabetes &amp; Hypertension</option>
+                                    <option value="Cardiac Condition">Cardiac / Heart Condition</option>
+                                    <option value="Asthma / Respiratory">Asthma / Respiratory</option>
+                                    <option value="Bleeding Disorder">Bleeding / Clotting Disorder</option>
+                                    <option value="Thyroid Disorder">Thyroid Disorder</option>
+                                    <option value="Epilepsy / Seizures">Epilepsy / Seizures</option>
+                                    <option value="Kidney / Liver Disease">Kidney / Liver Disease</option>
+                                    <option value="Other">Other Condition (Specify below)</option>
+                                </select>
+                                <label for="docMedicalHistorySelect" class="active-label">Systemic Medical Condition</label>
+                            </div>
+                            <div class="input-group">
+                                <input type="text" id="docMedicalHistoryInput" placeholder=" ">
+                                <label for="docMedicalHistoryInput" class="active-label">Medical History / Clinical Notes</label>
+                            </div>
+                            <div class="input-group">
+                                <input type="text" id="docDrugAllergiesInput" placeholder=" ">
+                                <label for="docDrugAllergiesInput" class="active-label">Drug Allergies (e.g. Penicillin, NSAIDs)</label>
                             </div>
                             <div class="input-group">
                                 <input type="text" id="docChiefComplaintInput" placeholder=" ">
@@ -498,6 +522,9 @@
                     </button>
                 </div>
                 <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
+                    <button type="button" class="btn-close-inv" id="docModalSaveAssessmentBtn" style="background:#f0fdfa; color:#0f766e; border:1px solid #5eead4;">
+                        <span>💾</span> Save Assessment
+                    </button>
                     <button type="button" class="btn-complete-visit" id="docModalMarkCompletedBtn">
                         <span>✅</span> Mark as Completed
                     </button>

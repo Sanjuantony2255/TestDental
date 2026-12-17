@@ -452,6 +452,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     <td>
                         <strong>${C.escapeHtml(t.fullName || t.patientName || 'Patient')}</strong>
                         ${t.phone ? `<div style="font-size: 0.78rem; color: #64748b;">${C.escapeHtml(t.phone)}</div>` : ''}
+                        ${(C.parseNum(t.advancePayment) > 0 || C.parseNum(t.balanceRemaining) > 0)
+                            ? `<div style="font-size: 0.74rem; font-weight: 700; color: ${C.parseNum(t.balanceRemaining) > 0 ? '#b45309' : '#15803d'}; margin-top: 2px;">Adv: ₹${C.parseNum(t.advancePayment).toFixed(2)} • Bal: ₹${C.parseNum(t.balanceRemaining).toFixed(2)}${C.parseNum(t.balanceRemaining) <= 0 ? ' (Settled)' : ''}</div>`
+                            : ''}
                     </td>
                     <td>${C.escapeHtml(t.doctorConsulted || 'Doctor')}</td>
                     <td class="amount-col">₹${consult.toFixed(2)}</td>

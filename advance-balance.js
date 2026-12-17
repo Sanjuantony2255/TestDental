@@ -36,6 +36,23 @@ document.addEventListener('DOMContentLoaded', () => {
     let allEnrichedInvoices = [];
     let activeFilter = 'adv_or_bal';
     let currentOpenedInvoice = null;
+    let currentSettleInvoice = null;
+
+    // Settle Balance Modal
+    const settleModalOverlay = document.getElementById('settleBalanceModalOverlay');
+    const closeSettleModalBtn = document.getElementById('closeSettleModalBtn');
+    const cancelSettleModalBtn = document.getElementById('cancelSettleModalBtn');
+    const confirmSettleBalanceBtn = document.getElementById('confirmSettleBalanceBtn');
+    const settlePatientNameEl = document.getElementById('settlePatientName');
+    const settleInvoiceMetaEl = document.getElementById('settleInvoiceMeta');
+    const settleTotalAmountEl = document.getElementById('settleTotalAmount');
+    const settleAdvanceAmountEl = document.getElementById('settleAdvanceAmount');
+    const settleBalanceDueEl = document.getElementById('settleBalanceDue');
+    const settleFullBalanceBtn = document.getElementById('settleFullBalanceBtn');
+    const settlePaidAmountInput = document.getElementById('settlePaidAmountInput');
+    const settlePaymentModeSelect = document.getElementById('settlePaymentModeSelect');
+    const settleOpenInvoiceCheck = document.getElementById('settleOpenInvoiceCheck');
+    const settleErrorMsg = document.getElementById('settleErrorMsg');
 
     function showToast(title, message, type = 'success') {
         if (!toastContainer) return;
@@ -96,6 +113,129 @@ document.addEventListener('DOMContentLoaded', () => {
     if (shareWhatsappBtn) {
         shareWhatsappBtn.addEventListener('click', () => {
             if (currentOpenedInvoice) C.shareInvoiceWhatsApp(currentOpenedInvoice);
+        });
+    }
+
+    function openSettleBalanceModal(inv) {
+        const resolved = C.resolveInvoicePaymentDetails(inv) || C.normalizeInvoiceRecord(inv);
+        if (!resolved) return;
+        const tot = C.parseNum(resolved.totalAmount);
+        const adv = C.parseNum(resolved.advancePayment);
+        const bal = C.parseNum(resolved.balanceRemaining);
+        if (bal <= 0) return;
+
+        currentSettleInvoice = resolved;
+        if (settlePatientNameEl) settlePatientNameEl.textContent = resolved.fullName || resolved.patientName || 'Patient';
+        if (settleInvoiceMetaEl) settleInvoiceMetaEl.textContent = `Invoice: ${C.cleanBillNo(resolved.invoiceNo)} • ${C.formatDisplayDate(resolved.date || resolved.timestamp)}`;
+        if (settleTotalAmountEl) settleTotalAmountEl.textContent = `₹${tot.toFixed(2)}`;
+        if (settleAdvanceAmountEl) settleAdvanceAmountEl.textContent = `₹${adv.toFixed(2)}`;
+        if (settleBalanceDueEl) settleBalanceDueEl.textContent = `₹${bal.toFixed(2)}`;
+        if (settlePaidAmountInput) settlePaidAmountInput.value = bal.toFixed(2);
+        if (settleFullBalanceBtn) settleFullBalanceBtn.innerHTML = `<span>✓</span> Pay Full Balance (₹${bal.toFixed(2)})`;
+        if (settlePaymentModeSelect) {
+            const pm = (resolved.paymentMode || '').toLowerCase();
+            if (pm.includes('upi') || pm.includes('online') || pm.includes('gpay')) settlePaymentModeSelect.value = 'UPI / Online';
+            else if (pm.includes('card')) settlePaymentModeSelect.value = 'Card';
+            else if (pm.includes('bank')) settlePaymentModeSelect.value = 'Bank Transfer';
+            else settlePaymentModeSelect.value = 'Cash';
+        }
+        if (settleErrorMsg) {
+            settleErrorMsg.style.display = 'none';
+            settleErrorMsg.textContent = '';
+        }
+        if (settleModalOverlay) settleModalOverlay.classList.add('active');
+    }
+
+    function closeSettleBalanceModal() {
+        if (settleModalOverlay) settleModalOverlay.classList.remove('active');
+        currentSettleInvoice = null;
+    }
+    if (closeSettleModalBtn) closeSettleModalBtn.addEventListener('click', closeSettleBalanceModal);
+    if (cancelSettleModalBtn) cancelSettleModalBtn.addEventListener('click', closeSettleBalanceModal);
+    if (settleModalOverlay) {
+        settleModalOverlay.addEventListener('click', (e) => {
+            if (e.target === settleModalOverlay) closeSettleBalanceModal();
+        });
+    }
+    if (settleFullBalanceBtn && settlePaidAmountInput) {
+        settleFullBalanceBtn.addEventListener('click', () => {
+            if (!currentSettleInvoice) return;
+            settlePaidAmountInput.value = C.parseNum(currentSettleInvoice.balanceRemaining).toFixed(2);
+            if (settleErrorMsg) settleErrorMsg.style.display = 'none';
+        });
+    }
+    if (confirmSettleBalanceBtn) {
+        confirmSettleBalanceBtn.addEventListener('click', async () => {
+            if (!currentSettleInvoice) return;
+            const tot = C.parseNum(currentSettleInvoice.totalAmount);
+            const adv = C.parseNum(currentSettleInvoice.advancePayment);
+            const bal = C.parseNum(currentSettleInvoice.balanceRemaining);
+            const rawVal = parseFloat(settlePaidAmountInput ? settlePaidAmountInput.value : '0');
+
+            if (isNaN(rawVal) || rawVal <= 0) {
+                if (settleErrorMsg) {
+                    settleErrorMsg.textContent = 'Enter a valid paid amount (> 0).';
+                    settleErrorMsg.style.display = 'block';
+                }
+                return;
+            }
+            if (rawVal > bal + 0.01) {
+                if (settleErrorMsg) {
+                    settleErrorMsg.textContent = `Cannot exceed remaining balance (₹${bal.toFixed(2)}).`;
+                    settleErrorMsg.style.display = 'block';
+                }
+                return;
+            }
+
+            const paidAmt = Math.min(rawVal, bal);
+            let newBal = Math.max(0, Math.round((bal - paidAmt) * 100) / 100);
+            if (newBal < 0.01) newBal = 0;
+            const newAdv = Math.min(tot, Math.round((adv + paidAmt) * 100) / 100);
+            const mode = (settlePaymentModeSelect && settlePaymentModeSelect.value) || 'Cash';
+            const shouldOpenInv = settleOpenInvoiceCheck ? settleOpenInvoiceCheck.checked : true;
+
+            confirmSettleBalanceBtn.disabled = true;
+            confirmSettleBalanceBtn.textContent = 'Saving...';
+            try {
+                const payload = {
+                    ...currentSettleInvoice,
+                    advancePayment: newAdv,
+                    balanceRemaining: newBal,
+                    paymentMode: mode,
+                    visitStatus: 'Completed'
+                };
+                const res = await C.saveInvoiceOnlineAndLocal(payload);
+                const savedInv = C.resolveInvoicePaymentDetails((res && res.invoice) || payload) || payload;
+
+                const invKey = C.cleanInvKey(savedInv.invoiceNo || savedInv.id);
+                const idx = allEnrichedInvoices.findIndex(x => C.cleanInvKey(x.invoiceNo || x.id) === invKey);
+                if (idx >= 0) {
+                    allEnrichedInvoices[idx] = savedInv;
+                }
+                updateSummaryAndCounts();
+                renderList();
+                closeSettleBalanceModal();
+
+                showToast(
+                    newBal <= 0 ? 'Balance Settled' : 'Partial Balance Paid',
+                    newBal <= 0
+                        ? `Settled ₹${paidAmt.toFixed(2)} via ${mode}. Accounts updated.`
+                        : `Paid ₹${paidAmt.toFixed(2)} via ${mode}. Remaining: ₹${newBal.toFixed(2)}`,
+                    'success'
+                );
+
+                if (shouldOpenInv) {
+                    openInvoiceModal(savedInv);
+                }
+            } catch (err) {
+                if (settleErrorMsg) {
+                    settleErrorMsg.textContent = err.message || 'Failed to save balance payment.';
+                    settleErrorMsg.style.display = 'block';
+                }
+            } finally {
+                confirmSettleBalanceBtn.disabled = false;
+                confirmSettleBalanceBtn.innerHTML = '<span>✓</span> Confirm Balance Paid';
+            }
         });
     }
 
@@ -235,9 +375,14 @@ document.addEventListener('DOMContentLoaded', () => {
                                     </div>
                                 </div>
                             </div>
-                            <div class="inv-card-actions" style="margin-top: 8px;">
+                            <div class="inv-card-actions" style="margin-top: 8px; flex-wrap: wrap;">
+                                ${bal > 0 ? `
+                                    <button type="button" class="mini-btn btn-advbal-settle" data-idx="${idx}" style="background:#15803d; color:#ffffff; border:none; font-weight:700;">
+                                        <span>💳</span> Balance Paid
+                                    </button>
+                                ` : ''}
                                 <button type="button" class="mini-btn btn-advbal-show-inv" data-idx="${idx}">
-                                    <span>🧾</span> Show Invoice
+                                    <span>🧾</span> ${bal > 0 ? 'Show Invoice' : 'Regenerate Invoice'}
                                 </button>
                                 <button type="button" class="mini-btn btn-advbal-dl-inv" data-idx="${idx}" style="background:#f1f5f9; color:#334155; border:1px solid #cbd5e1;">
                                     <span>📥</span> Download
@@ -249,6 +394,12 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
         `;
 
+        listContainer.querySelectorAll('.btn-advbal-settle').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const idx = parseInt(btn.getAttribute('data-idx'), 10);
+                if (filtered[idx]) openSettleBalanceModal(filtered[idx]);
+            });
+        });
         listContainer.querySelectorAll('.btn-advbal-show-inv').forEach(btn => {
             btn.addEventListener('click', () => {
                 const idx = parseInt(btn.getAttribute('data-idx'), 10);

@@ -871,6 +871,11 @@ function doPost(e) {
       return handleCompletePatientTreatment(ss, data);
     }
 
+    // 8d2. Doctor saves Medical & Clinical Assessment fields onto a visit
+    if (action === 'saveClinicalAssessment') {
+      return handleSaveClinicalAssessment(ss, data);
+    }
+
     // 8e. Doctor marks a patient visit as Completed (or updates visit status)
     if (action === 'updatePatientVisitStatus') {
       return handleUpdatePatientVisitStatus(ss, data);
@@ -1264,6 +1269,18 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
       sh.getRange(1, nextBalCol).setValue('Balance Remaining').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
       headersLower.push('balance remaining');
     }
+    var colMedHist = getHeaderColumnIndex(headersLower, ['medical history', 'systemic medical'], [], -1);
+    if (colMedHist === -1 && patchFields.medicalHistory !== undefined) {
+      var nextMedCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
+      sh.getRange(1, nextMedCol).setValue('Medical History').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headersLower.push('medical history');
+    }
+    var colAllergies = getHeaderColumnIndex(headersLower, ['drug allergies', 'allerg'], [], -1);
+    if (colAllergies === -1 && patchFields.drugAllergies !== undefined) {
+      var nextAlgCol = Math.max(sh.getLastColumn(), headersLower.length) + 1;
+      sh.getRange(1, nextAlgCol).setValue('Drug Allergies').setFontWeight('bold').setBackground('#0d9488').setFontColor('#ffffff');
+      headersLower.push('drug allergies');
+    }
     var colInv = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice number', 'invoice'], ['drive', 'url', 'file'], -1);
     var colOp = getHeaderColumnIndex(headersLower, ['op number', 'op no', 'opnum', 'op#', 'patient id', 'op'], ['option', 'copy', 'hospital', 'operation', 'stop'], -1);
     var colPhone = getHeaderColumnIndex(headersLower, ['phone', 'mobile', 'contact', 'cell'], [], -1);
@@ -1357,6 +1374,10 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
         sh.getRange(foundRowIdx, c + 1).setValue(patchFields.timestamp);
       } else if (patchFields.doctorConsulted !== undefined && h.indexOf('doctor') !== -1) {
         sh.getRange(foundRowIdx, c + 1).setValue(patchFields.doctorConsulted);
+      } else if (patchFields.medicalHistory !== undefined && (h.indexOf('medical history') !== -1 || h.indexOf('systemic medical') !== -1)) {
+        sh.getRange(foundRowIdx, c + 1).setValue(patchFields.medicalHistory);
+      } else if (patchFields.drugAllergies !== undefined && (h.indexOf('drug allergies') !== -1 || h.indexOf('allerg') !== -1)) {
+        sh.getRange(foundRowIdx, c + 1).setValue(patchFields.drugAllergies);
       } else if (patchFields.chiefComplaint !== undefined && (h.indexOf('chief') !== -1 || h.indexOf('complaint') !== -1)) {
         sh.getRange(foundRowIdx, c + 1).setValue(patchFields.chiefComplaint);
       } else if (patchFields.diseaseHistory !== undefined && h.indexOf('disease') !== -1) {
@@ -1509,6 +1530,8 @@ function handleCompletePatientTreatment(ss, data) {
       visitStatus: visitStatus,
       appointmentDate: data.appointmentDate || invoiceData.date,
       doctorConsulted: invoiceData.doctorConsulted,
+      medicalHistory: data.medicalHistory !== undefined ? data.medicalHistory : undefined,
+      drugAllergies: data.drugAllergies !== undefined ? data.drugAllergies : undefined,
       chiefComplaint: data.chiefComplaint || '',
       diseaseHistory: data.diseaseHistory || invoiceData.treatment,
       treatment: invoiceData.treatment,
@@ -1584,6 +1607,41 @@ function handleCompletePatientTreatment(ss, data) {
       driveFileUrl: driveResult.fileUrl || '',
       driveDownloadUrl: driveResult.downloadUrl || ''
     }
+  });
+}
+
+/**
+ * Doctor saves Medical & Clinical Assessment details for a patient visit
+ */
+function handleSaveClinicalAssessment(ss, data) {
+  var patch = {
+    doctorConsulted: (data.doctorConsulted || '').toString().trim(),
+    medicalHistory: data.medicalHistory !== undefined ? data.medicalHistory.toString().trim() : '',
+    drugAllergies: data.drugAllergies !== undefined ? data.drugAllergies.toString().trim() : '',
+    chiefComplaint: data.chiefComplaint !== undefined ? data.chiefComplaint.toString().trim() : ''
+  };
+  if (data.chiefComplaint !== undefined) {
+    patch.diseaseHistory = patch.chiefComplaint;
+  }
+  if (data.visitStatus) {
+    patch.visitStatus = data.visitStatus.toString().trim();
+  }
+  var updated = updateVisitRowInSheets(
+    ss,
+    {
+      visitId: data.visitId || '',
+      invoiceNo: data.invoiceNo || '',
+      opNumber: data.opNumber || '',
+      phone: data.phone || '',
+      fullName: data.fullName || data.patientName || data.name || '',
+      visitDate: data.visitDate || data.appointmentDate || data.date || ''
+    },
+    patch
+  );
+  return createJsonResponse({
+    status: 'success',
+    updated: updated,
+    message: updated ? 'Clinical assessment saved!' : 'Updated locally'
   });
 }
 

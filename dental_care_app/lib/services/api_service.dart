@@ -342,6 +342,34 @@ class ApiService {
     });
   }
 
+  /// Saves Doctor's Medical & Clinical Assessment fields for a patient visit.
+  static Future<Map<String, dynamic>?> saveClinicalAssessmentOnline({
+    String visitId = '',
+    String invoiceNo = '',
+    String opNumber = '',
+    String phone = '',
+    String fullName = '',
+    String visitDate = '',
+    String doctorConsulted = '',
+    String medicalHistory = '',
+    String drugAllergies = '',
+    String chiefComplaint = '',
+  }) async {
+    return _postJsonToScript({
+      'action': 'saveClinicalAssessment',
+      'visitId': visitId,
+      'invoiceNo': isPlaceholderInvoiceId(invoiceNo) ? '' : invoiceNo,
+      'opNumber': opNumber,
+      'phone': phone,
+      'fullName': fullName,
+      'visitDate': visitDate,
+      'doctorConsulted': doctorConsulted,
+      'medicalHistory': medicalHistory,
+      'drugAllergies': drugAllergies,
+      'chiefComplaint': chiefComplaint,
+    });
+  }
+
   /// Updates the status of a patient visit (e.g. Pending -> Completed or Removed).
   static Future<Map<String, dynamic>?> updatePatientVisitStatusOnline({
     String visitId = '',

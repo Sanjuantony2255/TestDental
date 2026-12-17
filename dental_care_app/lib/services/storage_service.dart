@@ -1177,6 +1177,19 @@ class StorageService extends ChangeNotifier {
               previousDate: (item['visitDate'] ?? '').toString(),
               appointmentDate: apptDate,
             );
+          } else if (action == 'saveClinicalAssessment') {
+            res = await ApiService.saveClinicalAssessmentOnline(
+              visitId: vid,
+              invoiceNo: inv?.id ?? '',
+              opNumber: p.opNumber,
+              phone: p.phone,
+              fullName: p.name,
+              visitDate: (item['visitDate'] ?? '').toString(),
+              doctorConsulted: p.doctor,
+              medicalHistory: p.medicalHistory,
+              drugAllergies: p.drugAllergies,
+              chiefComplaint: chief,
+            );
           } else if (action == 'completePatientTreatment' && inv != null) {
             res = await ApiService.completePatientTreatmentOnline(
               patient: p,
@@ -1311,6 +1324,9 @@ class StorageService extends ChangeNotifier {
                     'previousDate': (item['visitDate'] ?? '').toString(),
                     'appointmentDate': ApiService.normalizeYmd((item['appointmentDate'] ?? '').toString()),
                   });
+                  continue;
+                }
+                if (act == 'saveClinicalAssessment') {
                   continue;
                 }
                 if (item['patient'] is Map) {
@@ -1853,6 +1869,9 @@ class StorageService extends ChangeNotifier {
     String? visitStatus,
     int visitIndex = -1,
     String visitDate = '',
+    String? medicalHistory,
+    String? drugAllergies,
+    String? chiefComplaint,
   }) async {
     final idx = _invoices.indexWhere((i) => i.id == invoice.id);
     if (idx >= 0) {
@@ -1955,6 +1974,7 @@ class StorageService extends ChangeNotifier {
           visitId: ev.visitId.trim().isNotEmpty ? ev.visitId : resolvedVisitId,
           appointmentDate: keptApptDate,
           doctor: invoice.doctor.isNotEmpty ? invoice.doctor : ev.doctor,
+          chiefComplaint: (chiefComplaint != null && chiefComplaint.isNotEmpty) ? chiefComplaint : ev.chiefComplaint,
           notes: invoice.treatment.isNotEmpty ? invoice.treatment : (invoice.notes.isNotEmpty ? invoice.notes : ev.notes),
           treatment: invoice.treatment.isNotEmpty ? invoice.treatment : ev.treatment,
           invoiceId: invoice.id.isNotEmpty ? invoice.id : ev.invoiceId,
@@ -1974,9 +1994,14 @@ class StorageService extends ChangeNotifier {
       }
       _patients[pIdx].totalVisits = visits.length;
       _patients[pIdx].totalBilled = visits.fold<double>(0.0, (s, v) => s + v.amount);
-      if (invoice.treatment.isNotEmpty) {
-        _patients[pIdx] = _patients[pIdx].copyWith(diseaseHistory: invoice.treatment);
-      }
+      _patients[pIdx] = _patients[pIdx].copyWith(
+        doctor: invoice.doctor.isNotEmpty ? invoice.doctor : _patients[pIdx].doctor,
+        medicalHistory: medicalHistory ?? _patients[pIdx].medicalHistory,
+        drugAllergies: drugAllergies ?? _patients[pIdx].drugAllergies,
+        diseaseHistory: invoice.treatment.isNotEmpty
+            ? invoice.treatment
+            : ((chiefComplaint != null && chiefComplaint.isNotEmpty) ? chiefComplaint : _patients[pIdx].diseaseHistory),
+      );
     }
 
     final targetPatient = pIdx >= 0
@@ -2010,6 +2035,132 @@ class StorageService extends ChangeNotifier {
     _deduplicatePatientVisits(_patients);
     await _persist();
     notifyListeners();
+  }
+
+  /// Saves Doctor's Medical & Clinical Assessment fields locally and syncs to Google Sheets.
+  Future<bool> saveClinicalAssessment({
+    required Patient patient,
+    String visitId = '',
+    String invoiceId = '',
+    String visitDate = '',
+    int visitIndex = -1,
+    required String doctor,
+    required String medicalHistory,
+    required String drugAllergies,
+    required String chiefComplaint,
+  }) async {
+    final normDate = ApiService.normalizeYmd(visitDate);
+    final pIdx = _patients.indexWhere((p) =>
+        p.id == patient.id ||
+        ApiService.samePatientIdentity(p, name: patient.name, phone: patient.phone, opNumber: patient.opNumber));
+    Patient updatedPat = patient.copyWith(
+      doctor: doctor.isNotEmpty ? doctor : patient.doctor,
+      medicalHistory: medicalHistory,
+      drugAllergies: drugAllergies,
+      diseaseHistory: chiefComplaint.isNotEmpty ? chiefComplaint : patient.diseaseHistory,
+    );
+    if (pIdx >= 0) {
+      final pat = _patients[pIdx];
+      final visits = List<VisitRecord>.from(pat.visits);
+      int vIdx = -1;
+      if (visitId.isNotEmpty) {
+        vIdx = visits.indexWhere((v) => v.visitId == visitId);
+      }
+      if (vIdx < 0 && !ApiService.isPlaceholderInvoiceId(invoiceId)) {
+        vIdx = visits.indexWhere((v) => v.invoiceId == invoiceId);
+      }
+      if (vIdx < 0 && normDate.isNotEmpty) {
+        vIdx = visits.indexWhere((v) => ApiService.normalizeYmd(v.appointmentDate.isNotEmpty ? v.appointmentDate : v.date) == normDate);
+      }
+      if (vIdx < 0 && visitIndex >= 0 && visitIndex < visits.length) {
+        vIdx = visitIndex;
+      }
+      if (vIdx < 0 && visits.isNotEmpty) {
+        vIdx = 0;
+      }
+      if (vIdx >= 0) {
+        visits[vIdx] = visits[vIdx].copyWith(
+          doctor: doctor.isNotEmpty ? doctor : visits[vIdx].doctor,
+          chiefComplaint: chiefComplaint,
+        );
+      }
+      updatedPat = pat.copyWith(
+        doctor: doctor.isNotEmpty ? doctor : pat.doctor,
+        medicalHistory: medicalHistory,
+        drugAllergies: drugAllergies,
+        diseaseHistory: chiefComplaint.isNotEmpty ? chiefComplaint : pat.diseaseHistory,
+        visits: visits,
+      );
+      _patients[pIdx] = updatedPat;
+      await _persist();
+      notifyListeners();
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('manjaly_pending_intake_visits');
+      if (raw != null && raw.isNotEmpty) {
+        final dec = jsonDecode(raw);
+        if (dec is List) {
+          bool changed = false;
+          final updated = dec.map((rawItem) {
+            if (rawItem is! Map) return rawItem;
+            final item = Map<String, dynamic>.from(rawItem);
+            final iVid = (item['visitId'] ?? '').toString().trim();
+            final pMap = item['patient'] is Map ? Map<String, dynamic>.from(item['patient'] as Map) : <String, dynamic>{};
+            final samePat = ApiService.samePatientIdentity(
+              updatedPat,
+              name: (pMap['name'] ?? '').toString(),
+              phone: (pMap['phone'] ?? '').toString(),
+              opNumber: (pMap['opNumber'] ?? '').toString(),
+            );
+            if ((visitId.isNotEmpty && iVid == visitId) || (visitId.isEmpty && samePat)) {
+              pMap['doctor'] = updatedPat.doctor;
+              pMap['medicalHistory'] = updatedPat.medicalHistory;
+              pMap['drugAllergies'] = updatedPat.drugAllergies;
+              pMap['diseaseHistory'] = updatedPat.diseaseHistory;
+              item['patient'] = pMap;
+              if (item['visit'] is Map) {
+                final vMap = Map<String, dynamic>.from(item['visit'] as Map);
+                vMap['doctor'] = doctor.isNotEmpty ? doctor : (vMap['doctor'] ?? '');
+                vMap['chiefComplaint'] = chiefComplaint;
+                item['visit'] = vMap;
+              }
+              changed = true;
+            }
+            return item;
+          }).toList();
+          if (changed) {
+            await prefs.setString('manjaly_pending_intake_visits', jsonEncode(updated));
+          }
+        }
+      }
+    } catch (_) {}
+
+    final res = await ApiService.saveClinicalAssessmentOnline(
+      visitId: visitId,
+      invoiceNo: invoiceId,
+      opNumber: updatedPat.opNumber,
+      phone: updatedPat.phone,
+      fullName: updatedPat.name,
+      visitDate: normDate,
+      doctorConsulted: updatedPat.doctor,
+      medicalHistory: updatedPat.medicalHistory,
+      drugAllergies: updatedPat.drugAllergies,
+      chiefComplaint: chiefComplaint,
+    );
+    if (res != null && res['status'] == 'success') {
+      return res['updated'] != false;
+    }
+    await queuePendingRegistration(
+      updatedPat,
+      null,
+      action: 'saveClinicalAssessment',
+      visitId: visitId,
+      visitDate: normDate,
+      chiefComplaint: chiefComplaint,
+    );
+    return false;
   }
 
   /// Updates a specific visit's status (e.g. 'Pending' -> 'Invoice Generated' -> 'Completed' / 'Removed') and syncs online.

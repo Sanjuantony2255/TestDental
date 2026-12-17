@@ -289,6 +289,68 @@
         </div>
     </div>
 
+    <!-- Settle Balance Modal -->
+    <div id="settleBalanceModalOverlay" class="invoice-modal-overlay">
+        <div class="invoice-modal" style="max-width: 480px;">
+            <div class="modal-header-bar">
+                <h3><span>💳</span> Settle Balance Payment</h3>
+                <button type="button" class="btn-close-modal" id="closeSettleModalBtn">&times;</button>
+            </div>
+            <div style="padding: 1.2rem;">
+                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 0.9rem; margin-bottom: 1rem; font-size: 0.88rem;">
+                    <div style="font-weight: 800; color: #0f172a; font-size: 1rem;" id="settlePatientName">-</div>
+                    <div style="color: #64748b; font-size: 0.8rem; margin-bottom: 0.6rem;" id="settleInvoiceMeta">-</div>
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                        <span style="color: #475569;">Total Billed:</span>
+                        <strong id="settleTotalAmount">₹0.00</strong>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                        <span style="color: #92400e;">Advance Paid:</span>
+                        <strong style="color: #b45309;" id="settleAdvanceAmount">₹0.00</strong>
+                    </div>
+                    <div style="display: flex; justify-content: space-between;">
+                        <span style="color: #991b1b; font-weight: 700;">Balance Due:</span>
+                        <strong style="color: #dc2626;" id="settleBalanceDue">₹0.00</strong>
+                    </div>
+                </div>
+
+                <div style="margin-bottom: 0.85rem;">
+                    <button type="button" id="settleFullBalanceBtn" class="mini-btn" style="background: #dcfce7; color: #15803d; font-weight: 700; border: 1px solid #86efac;">
+                        <span>✓</span> Pay Full Balance
+                    </button>
+                </div>
+
+                <div class="input-group" style="margin-bottom: 0.9rem;">
+                    <input type="number" step="0.01" min="0.01" id="settlePaidAmountInput" placeholder=" " required style="width: 100%; padding: 0.75rem; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 1rem;">
+                    <label for="settlePaidAmountInput" class="active-label">Balance Paid Amount (₹)</label>
+                </div>
+
+                <div class="input-group" style="margin-bottom: 0.9rem;">
+                    <select id="settlePaymentModeSelect" style="width: 100%; padding: 0.75rem; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; background: white;">
+                        <option value="Cash">Cash</option>
+                        <option value="UPI / Online">UPI / Online</option>
+                        <option value="Card">Card</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                    </select>
+                    <label for="settlePaymentModeSelect" class="active-label">Payment Mode</label>
+                </div>
+
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.88rem; color: #334155; font-weight: 600; cursor: pointer; margin-bottom: 0.75rem;">
+                    <input type="checkbox" id="settleOpenInvoiceCheck" checked style="width: 16px; height: 16px; accent-color: #0d9488;">
+                    Regenerate &amp; view invoice after saving
+                </label>
+
+                <div id="settleErrorMsg" style="display: none; color: #dc2626; font-size: 0.84rem; font-weight: 600; margin-bottom: 0.6rem;"></div>
+            </div>
+            <div class="modal-footer-actions" style="justify-content: flex-end; gap: 0.6rem;">
+                <button type="button" class="btn-close-inv" id="cancelSettleModalBtn">Cancel</button>
+                <button type="button" class="mini-btn" id="confirmSettleBalanceBtn" style="background: #15803d; color: white; padding: 0.65rem 1.25rem; font-weight: 700; border: none; border-radius: 8px; cursor: pointer;">
+                    <span>✓</span> Confirm Balance Paid
+                </button>
+            </div>
+        </div>
+    </div>
+
     <div class="toast-container" id="toastContainer"></div>
 
     <script src="assets/img/invoice-assets.js"></script>

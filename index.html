@@ -140,8 +140,7 @@
                         <div class="clinic-brand-headings">
                             <span class="clinic-pill-badge hospital-brand-badge">Manjaly Multi Speciality Dental Care</span>
                             <h1>Patient Registration and Revisit</h1>
-                            <p>Staff intake: register patient details or revisit info &amp; send to Doctor for treatment
-                            </p>
+                            <p>Staff: register patient details • Doctor: medical &amp; clinical assessment onwards</p>
                         </div>
                     </div>
                 </header>
@@ -332,9 +331,24 @@
                             </div>
                         </div>
 
-                        <!-- Section 2: Clinical & Intake Information -->
-                        <div class="form-section">
-                            <h2><span class="icon">📋</span> Medical &amp; Intake Details</h2>
+                        <!-- Save Patient Button (Before Medical & Clinical Assessment) -->
+                        <div class="staff-save-block" id="staffSaveActions">
+                            <div id="staffOnlyNotice"
+                                style="margin-bottom: 0.9rem; padding: 0.85rem 1rem; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 10px; font-size: 0.85rem; color: #0f766e; display: flex; align-items: center; gap: 0.6rem;">
+                                <span style="font-size: 1.15rem;">👤</span>
+                                <span><strong>Staff Intake:</strong> Enter Patient Details and click <strong>Save Patient</strong>. Medical &amp; Clinical Assessment onwards are handled by the <strong>Doctor</strong>.</span>
+                            </div>
+                            <div class="form-actions" style="margin-top: 0.25rem; margin-bottom: 1.25rem;">
+                                <button type="submit" class="submit-btn" id="savePatientBtn">
+                                    <span class="btn-text">Save Patient</span>
+                                    <div class="loader" id="savePatientLoader" style="display: none;"></div>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Section 2: Medical & Clinical Assessment (Doctor Only) -->
+                        <div class="form-section" id="medicalAssessmentSection" style="display: none;">
+                            <h2><span class="icon">🩺</span> Medical &amp; Clinical Assessment</h2>
 
                             <div class="input-grid">
                                 <div class="input-group full-width">
@@ -413,16 +427,13 @@
                             <div
                                 style="margin-top: 1rem; padding: 0.85rem 1rem; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 10px; font-size: 0.85rem; color: #0f766e; display: flex; align-items: center; gap: 0.6rem;">
                                 <span style="font-size: 1.15rem;">🩺</span>
-                                <span><strong>Staff Intake Step:</strong> Save patient details here. The
-                                    <strong>Doctor</strong> will enter treatment details, billing charges, generate the
-                                    invoice, and mark the visit completed on the <strong>Doctor Treatments</strong>
-                                    page.</span>
+                                <span><strong>Doctor Assessment Step:</strong> Save Medical &amp; Clinical Assessment here, or continue treatments, billing &amp; invoice generation on the <strong>Doctor Treatments</strong> page.</span>
                             </div>
                         </div>
 
-                        <div class="form-actions">
+                        <div class="form-actions" id="doctorSaveActions" style="display: none;">
                             <button type="submit" class="submit-btn" id="submitBtn">
-                                <span class="btn-text">Save Patient Details</span>
+                                <span class="btn-text">Save Patient &amp; Assessment</span>
                                 <div class="loader" id="btnLoader" style="display: none;"></div>
                             </button>
                         </div>

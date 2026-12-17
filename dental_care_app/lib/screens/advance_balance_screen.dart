@@ -115,6 +115,245 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
     );
   }
 
+  Future<void> _openSettleBalanceDialog(Invoice rawInv) async {
+    final inv = widget.storage.resolveInvoiceWithStoredData(rawInv);
+    if (inv.balanceRemaining <= 0) return;
+
+    final currency = NumberFormat.currency(locale: 'en_IN', symbol: '₹');
+    final amountCtrl = TextEditingController(text: inv.balanceRemaining.toStringAsFixed(2));
+    const modes = ['Cash', 'UPI / Online', 'Card', 'Bank Transfer'];
+    String selectedMode = modes.firstWhere(
+      (m) => m.toLowerCase() == inv.paymentMode.trim().toLowerCase() ||
+          (inv.paymentMode.toLowerCase().contains('upi') && m.startsWith('UPI')),
+      orElse: () => 'Cash',
+    );
+    bool openRegenerated = true;
+    bool saving = false;
+    String? errorText;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.payments_outlined, color: Color(0xFF15803D)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Settle Balance Payment',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            inv.patientName,
+                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0F172A)),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Invoice: ${InvoiceReceiptDialog.cleanBillNo(inv.id)} • ${inv.date}',
+                            style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                          ),
+                          const Divider(height: 14),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('Total Billed:', style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
+                              Text(currency.format(inv.totalAmount), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('Advance Paid:', style: TextStyle(fontSize: 12, color: Color(0xFF92400E))),
+                              Text(currency.format(inv.advancePayment), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFFB45309))),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('Balance Due:', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF991B1B))),
+                              Text(currency.format(inv.balanceRemaining), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: Color(0xFFDC2626))),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ActionChip(
+                          avatar: const Icon(Icons.done_all, size: 15, color: Color(0xFF15803D)),
+                          label: Text('Full Balance (${currency.format(inv.balanceRemaining)})'),
+                          onPressed: () {
+                            setDialogState(() {
+                              amountCtrl.text = inv.balanceRemaining.toStringAsFixed(2);
+                              errorText = null;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: amountCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Balance Paid Amount (₹)',
+                        prefixText: '₹ ',
+                        errorText: errorText,
+                        border: const OutlineInputBorder(),
+                      ),
+                      onChanged: (_) {
+                        if (errorText != null) setDialogState(() => errorText = null);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Payment Mode',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: modes.map((m) {
+                        final isSel = selectedMode == m;
+                        return ChoiceChip(
+                          label: Text(m, style: const TextStyle(fontSize: 12)),
+                          selected: isSel,
+                          selectedColor: AppTheme.primarySubtle,
+                          onSelected: (_) => setDialogState(() => selectedMode = m),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: openRegenerated,
+                      activeColor: AppTheme.primaryTeal,
+                      title: const Text(
+                        'Regenerate & view invoice after saving',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      onChanged: (v) => setDialogState(() => openRegenerated = v ?? true),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final rawVal = double.tryParse(amountCtrl.text.trim());
+                          if (rawVal == null || rawVal <= 0) {
+                            setDialogState(() => errorText = 'Enter a valid paid amount (> 0)');
+                            return;
+                          }
+                          if (rawVal > inv.balanceRemaining + 0.01) {
+                            setDialogState(() => errorText = 'Cannot exceed remaining balance (${currency.format(inv.balanceRemaining)})');
+                            return;
+                          }
+                          setDialogState(() => saving = true);
+
+                          final paidAmt = rawVal > inv.balanceRemaining ? inv.balanceRemaining : rawVal;
+                          double newBalance = double.parse((inv.balanceRemaining - paidAmt).toStringAsFixed(2));
+                          if (newBalance < 0.01) newBalance = 0.0;
+                          double newAdvance = double.parse((inv.advancePayment + paidAmt).clamp(0.0, inv.totalAmount).toStringAsFixed(2));
+
+                          final updatedInv = Invoice(
+                            id: inv.id,
+                            patientName: inv.patientName,
+                            phone: inv.phone,
+                            doctor: inv.doctor,
+                            date: inv.date,
+                            address: inv.address,
+                            opNumber: inv.opNumber,
+                            consultationCharge: inv.consultationCharge,
+                            xrayCharge: inv.xrayCharge,
+                            pharmacyCharge: inv.pharmacyCharge,
+                            treatmentCharge: inv.treatmentCharge,
+                            treatment: inv.treatment,
+                            treatmentNos: inv.treatmentNos,
+                            treatmentRate: inv.treatmentRate,
+                            customCharges: inv.customCharges,
+                            totalAmount: inv.totalAmount,
+                            advancePayment: newAdvance,
+                            balanceRemaining: newBalance,
+                            paymentMode: selectedMode,
+                            notes: inv.notes,
+                          );
+
+                          await widget.storage.saveInvoice(updatedInv, visitStatus: 'Completed');
+                          if (!ctx.mounted) return;
+                          Navigator.of(ctx).pop();
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                newBalance <= 0
+                                    ? 'Balance settled (${currency.format(paidAmt)} via $selectedMode). Accounts updated.'
+                                    : 'Paid ${currency.format(paidAmt)} via $selectedMode. Remaining: ${currency.format(newBalance)}',
+                              ),
+                              backgroundColor: const Color(0xFF15803D),
+                              action: SnackBarAction(
+                                label: 'Invoice',
+                                textColor: Colors.white,
+                                onPressed: () => _openInvoice(updatedInv),
+                              ),
+                            ),
+                          );
+                          if (openRegenerated) {
+                            _openInvoice(updatedInv);
+                          }
+                        },
+                  icon: saving
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.check_circle_outline, size: 16),
+                  label: Text(saving ? 'Saving...' : 'Confirm Balance Paid'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF15803D),
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final currency = NumberFormat.currency(locale: 'en_IN', symbol: '₹');
@@ -334,22 +573,33 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
                                     ),
                                   ),
                                   const SizedBox(height: 10),
-                                  Row(
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
                                     children: [
-                                      Expanded(
-                                        child: ElevatedButton.icon(
-                                          onPressed: () => _openInvoice(inv),
-                                          icon: const Icon(Icons.receipt_long, size: 14),
-                                          label: const Text('Show Invoice'),
+                                      if (hasBal)
+                                        ElevatedButton.icon(
+                                          onPressed: () => _openSettleBalanceDialog(inv),
+                                          icon: const Icon(Icons.payments_outlined, size: 14),
+                                          label: const Text('Balance Paid'),
                                           style: ElevatedButton.styleFrom(
-                                            backgroundColor: AppTheme.primaryTeal,
+                                            backgroundColor: const Color(0xFF15803D),
                                             foregroundColor: Colors.white,
-                                            padding: const EdgeInsets.symmetric(vertical: 8),
+                                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                             textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                                           ),
                                         ),
+                                      ElevatedButton.icon(
+                                        onPressed: () => _openInvoice(inv),
+                                        icon: const Icon(Icons.receipt_long, size: 14),
+                                        label: Text(hasBal ? 'Show Invoice' : 'Regenerate Invoice'),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppTheme.primaryTeal,
+                                          foregroundColor: Colors.white,
+                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                        ),
                                       ),
-                                      const SizedBox(width: 8),
                                       OutlinedButton.icon(
                                         onPressed: () => InvoiceReceiptDialog.downloadInvoiceFile(
                                           context,

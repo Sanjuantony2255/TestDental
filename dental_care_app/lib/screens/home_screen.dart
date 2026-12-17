@@ -318,8 +318,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: const Icon(Icons.local_hospital_rounded, color: AppTheme.primaryTeal, size: 20),
                 ),
                 const SizedBox(width: 10),
-                const Visibility(
-                  visible: false,
+                const Flexible(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -451,8 +450,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: const Icon(Icons.local_hospital_rounded, color: Colors.white, size: 28),
                           ),
                           const SizedBox(width: 12),
-                          const Visibility(
-                            visible: false,
+                          const Flexible(
                             child: Text(
                               'Manjaly Dental',
                               style: TextStyle(
@@ -460,22 +458,15 @@ class _HomeScreenState extends State<HomeScreen> {
                                 fontSize: 19,
                                 fontWeight: FontWeight.w800,
                               ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
                       ),
-                      const Visibility(
-                        visible: false,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(height: 12),
-                            Text(
-                              'Multi Speciality Dental Care & Surgery',
-                              style: TextStyle(color: Colors.white70, fontSize: 13),
-                            ),
-                          ],
-                        ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Multi Speciality Dental Care & Surgery',
+                        style: TextStyle(color: Colors.white70, fontSize: 13),
                       ),
                       const SizedBox(height: 14),
                       // Drawer Role Switcher
@@ -695,34 +686,33 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ],
                       ),
-                      Visibility(
-                        visible: false,
-                        child: Column(
-                          children: [
-                            const SizedBox(height: 10),
-                            const Divider(height: 1, color: Color(0xFFE2E8F0)),
-                            const SizedBox(height: 8),
-                            InkWell(
-                              onTap: () async {
-                                final uri = Uri.parse('https://sanju-antony.vercel.app/');
+                      Column(
+                        children: [
+                          const SizedBox(height: 10),
+                          const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                          const SizedBox(height: 8),
+                          InkWell(
+                            onTap: () async {
+                              final uri = Uri.parse('https://sanju-antony.vercel.app/');
+                              try {
+                                final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                if (!launched) await launchUrl(uri);
+                              } catch (_) {
                                 try {
-                                  final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-                                  if (!launched) await launchUrl(uri);
-                                } catch (_) {
-                                  try {
-                                    await launchUrl(uri);
-                                  } catch (_) {}
-                                }
-                              },
-                              borderRadius: BorderRadius.circular(8),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(Icons.favorite, size: 14, color: Color(0xFFEF4444)),
-                                    SizedBox(width: 6),
-                                    Text(
+                                  await launchUrl(uri);
+                                } catch (_) {}
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(8),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.favorite, size: 14, color: Color(0xFFEF4444)),
+                                  SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
                                       'Developed by Sanju Antony',
                                       style: TextStyle(
                                         fontSize: 12,
@@ -731,15 +721,16 @@ class _HomeScreenState extends State<HomeScreen> {
                                         letterSpacing: 0.2,
                                         decoration: TextDecoration.underline,
                                       ),
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                    SizedBox(width: 4),
-                                    Icon(Icons.open_in_new, size: 12, color: Color(0xFF0F766E)),
-                                  ],
-                                ),
+                                  ),
+                                  SizedBox(width: 4),
+                                  Icon(Icons.open_in_new, size: 12, color: Color(0xFF0F766E)),
+                                ],
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
