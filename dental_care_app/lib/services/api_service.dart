@@ -84,79 +84,76 @@ class ApiService {
     return result;
   }
 
-  /// Posts appointment to Google Apps Script / Google Calendar
-  static Future<bool> syncAppointmentOnline(Appointment apt) async {
-    try {
-      final response = await http.post(
-        Uri.parse(defaultScriptUrl),
-        body: {
-          'action': 'addAppointment',
-          'patientName': apt.patientName,
-          'phone': apt.phone,
-          'opNumber': apt.opNumber,
-          'doctor': apt.doctor,
-          'date': apt.date,
-          'time': apt.timeSlot,
-          'timeSlot': apt.timeSlot,
-          'reason': apt.reason,
-          'notes': apt.notes,
-        },
-      ).timeout(const Duration(seconds: 10));
-
-      return response.statusCode == 200 || response.statusCode == 302;
-    } catch (_) {
-      return false;
-    }
+  /// Books an appointment in the sheet and clinic calendar. Returns the server's reply, or null when it was not reached.
+  static Future<Map<String, dynamic>?> addAppointmentOnline(Appointment apt) {
+    final time = normalizeTimeSlot(apt.timeSlot);
+    return _postJsonToScript({
+      'action': 'addAppointment',
+      'patientName': apt.patientName,
+      'phone': apt.phone,
+      'opNumber': apt.opNumber,
+      'doctor': apt.doctor,
+      'date': apt.date,
+      'time': time,
+      'timeSlot': time,
+      'reason': apt.reason,
+      'notes': apt.notes,
+    });
   }
 
-  /// Reschedules an appointment in the Google Cloud database
-  static Future<bool> rescheduleAppointmentOnline(
+  /// Reschedules an appointment in the sheet and clinic calendar.
+  static Future<Map<String, dynamic>?> rescheduleAppointmentOnline(
     String appointmentId,
     String phone,
     String newDate,
     String newTime,
     String doctor,
     String notes,
-  ) async {
-    try {
-      final response = await http.post(
-        Uri.parse(defaultScriptUrl),
-        body: {
-          'action': 'rescheduleAppointment',
-          'appointmentId': appointmentId,
-          'phone': phone,
-          'newDate': newDate,
-          'newTime': newTime,
-          'doctor': doctor,
-          'notes': notes,
-        },
-      ).timeout(const Duration(seconds: 10));
-
-      return response.statusCode == 200 || response.statusCode == 302;
-    } catch (_) {
-      return false;
-    }
+  ) {
+    return _postJsonToScript({
+      'action': 'rescheduleAppointment',
+      'appointmentId': appointmentId,
+      'phone': phone,
+      'newDate': newDate,
+      'newTime': normalizeTimeSlot(newTime),
+      'doctor': doctor,
+      'notes': notes,
+    });
   }
 
-  /// Updates status in Google Apps Script (e.g. Completed / Cancelled / Upcoming)
-  static Future<bool> updateAppointmentStatusOnline(
+  /// Updates an appointment's status in the sheet (e.g. Completed / Cancelled / Upcoming).
+  static Future<Map<String, dynamic>?> updateAppointmentStatusOnline(
     String appointmentId,
     String newStatus,
-  ) async {
-    try {
-      final response = await http.post(
-        Uri.parse(defaultScriptUrl),
-        body: {
-          'action': 'updateAppointmentStatus',
-          'appointmentId': appointmentId,
-          'status': newStatus,
-        },
-      ).timeout(const Duration(seconds: 10));
+  ) {
+    return _postJsonToScript({
+      'action': 'updateAppointmentStatus',
+      'appointmentId': appointmentId,
+      'status': newStatus,
+    });
+  }
 
-      return response.statusCode == 200 || response.statusCode == 302;
-    } catch (_) {
-      return false;
-    }
+  /// Reads any stored time ("14:30", "2:30:00 PM", "02:30 PM") as hours and minutes, or null.
+  static (int, int)? _parseTime(String raw) {
+    final s = raw.trim().toUpperCase();
+    final m = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(s) ?? RegExp(r'^(\d{1,2})()\s*[AP]\.?M').firstMatch(s);
+    if (m == null) return null;
+    int hour = int.parse(m.group(1)!);
+    final minute = int.tryParse(m.group(2) ?? '') ?? 0;
+    final isPm = RegExp(r'P\.?M').hasMatch(s);
+    final isAm = RegExp(r'A\.?M').hasMatch(s);
+    if (isPm && hour < 12) hour += 12;
+    if (isAm && hour == 12) hour = 0;
+    if (hour > 23 || minute > 59) return null;
+    return (hour, minute);
+  }
+
+  static bool isTimeSlot(String raw) => _parseTime(raw) != null;
+
+  /// Every time in the app, sheet and calendar is 24-hour ("14:30"). Older app versions stored "02:30 PM".
+  static String normalizeTimeSlot(String raw) {
+    final (hour, minute) = _parseTime(raw) ?? (10, 0);
+    return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
   }
 
   /// Posts patient registration and invoice to Google Apps Script & Google Sheet and returns decoded JSON on success.
@@ -226,7 +223,9 @@ class ApiService {
           'appointmentDate': patient.visits.isNotEmpty
               ? patient.visits.first.appointmentDate
               : patient.registrationDate,
-          'timestamp': invoice?.date ?? patient.registrationDate,
+          'timestamp': patient.visits.isNotEmpty && patient.visits.first.timestamp.isNotEmpty
+              ? patient.visits.first.timestamp
+              : (invoice?.date ?? patient.registrationDate),
           'lastVisitDate': invoice?.date ?? patient.registrationDate,
           'invoiceNumber': staffIntakeOnly ? '' : (invoice?.id ?? ''),
           'invoiceNo': staffIntakeOnly ? '' : (invoice?.id ?? ''),
@@ -236,15 +235,7 @@ class ApiService {
       if (response.statusCode == 200) {
         try {
           final decoded = jsonDecode(response.body);
-          if (decoded is Map<String, dynamic>) {
-            if (decoded['status'] == 'error') return null;
-            return decoded;
-          }
-          if (decoded is Map) {
-            final map = Map<String, dynamic>.from(decoded);
-            if (map['status'] == 'error') return null;
-            return map;
-          }
+          if (decoded is Map) return Map<String, dynamic>.from(decoded);
         } catch (_) {}
         return {'status': 'success'};
       }
@@ -256,11 +247,7 @@ class ApiService {
             if (redir.statusCode == 200) {
               try {
                 final decoded = jsonDecode(redir.body);
-                if (decoded is Map) {
-                  final map = Map<String, dynamic>.from(decoded);
-                  if (map['status'] == 'error') return null;
-                  return map;
-                }
+                if (decoded is Map) return Map<String, dynamic>.from(decoded);
               } catch (_) {}
               return {'status': 'success'};
             }
@@ -281,6 +268,8 @@ class ApiService {
     String visitId = '',
     String visitStatus = 'Invoice Generated',
     String chiefComplaint = '',
+    String appointmentDate = '',
+    bool includeMedical = true,
   }) async {
     return _postJsonToScript({
       'action': 'completePatientTreatment',
@@ -295,8 +284,8 @@ class ApiService {
       'age': patient.age > 0 ? patient.age.toString() : '',
       'dob': patient.dob.isNotEmpty ? patient.dob : (patient.age > 0 ? '${patient.age} yrs' : ''),
       'gender': patient.gender,
-      'medicalHistory': patient.medicalHistory,
-      'drugAllergies': patient.drugAllergies,
+      if (includeMedical) 'medicalHistory': patient.medicalHistory,
+      if (includeMedical) 'drugAllergies': patient.drugAllergies,
       'chiefComplaint': chiefComplaint,
       'diseaseHistory': chiefComplaint.isNotEmpty ? '$chiefComplaint - ${invoice.treatment}' : invoice.treatment,
       'doctorConsulted': invoice.doctor,
@@ -314,7 +303,7 @@ class ApiService {
       'paymentMode': PaymentTag.encode(invoice.paymentMode, invoice.advancePayment, invoice.balanceRemaining),
       'notes': invoice.notes,
       'date': invoice.date,
-      'appointmentDate': invoice.date,
+      'appointmentDate': appointmentDate.isNotEmpty ? appointmentDate : invoice.date,
       'timestamp': invoice.date,
       'invoiceNo': invoice.id,
     });
@@ -395,7 +384,7 @@ class ApiService {
   /// Posts patient registration and invoice to Google Apps Script & Google Sheet
   static Future<bool> syncRegistrationOnline(Patient patient, Invoice invoice) async {
     final res = await syncRegistrationOnlineWithResult(patient, invoice);
-    return res != null;
+    return res != null && res['status'] != 'error';
   }
 
   /// Parses CSV table data handling leading empty cells, quoted fields, and embedded commas/newlines.
@@ -632,8 +621,33 @@ class ApiService {
     return false;
   }
 
+  /// An ID for a record read from the sheet. Family members share a phone, so the phone alone cannot identify one.
+  static String patientRecordId(String opNumber, String name, String phone) {
+    if (normalizeOpKey(opNumber).isNotEmpty) return 'PAT-${opNumber.trim()}';
+    final cleanName = name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
+    return 'PAT-${[_last10Digits(phone), cleanName].where((s) => s.isNotEmpty).join('-')}';
+  }
+
+  /// True when two records are the same person. Earlier versions gave a whole family sharing a phone one ID, so an
+  /// equal ID only counts when the names agree.
+  static bool samePatientRecord(Patient a, Patient b) {
+    if (samePatientIdentity(a, name: b.name, phone: b.phone, opNumber: b.opNumber)) return true;
+    if (a.id.isEmpty || a.id != b.id) return false;
+    String clean(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    return a.name.trim().isEmpty || b.name.trim().isEmpty || clean(a.name) == clean(b.name);
+  }
+
+  static bool hasMedicalText(String val) {
+    final s = val.trim().toLowerCase();
+    return s.isNotEmpty && s != 'none' && s != 'no significant medical history';
+  }
+
   /// Queries the Apps Script search endpoint for matching patients in Google Sheets.
-  static Future<List<Patient>> searchPatientsInCloud(String query) async {
+  static Future<List<Patient>> searchPatientsInCloud(String query) async =>
+      await searchPatientsInCloudOrNull(query) ?? [];
+
+  /// Same search, but null when the sheet could not be reached, so "not found" and "offline" can be told apart.
+  static Future<List<Patient>?> searchPatientsInCloudOrNull(String query) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return [];
     try {
@@ -661,8 +675,12 @@ class ApiService {
           if (name.isEmpty && phone.isEmpty && op.isEmpty) continue;
 
           final age = _extractAge(dob, map['age']);
-          final gender = (map['gender'] ?? 'Female').toString().trim();
+          final rawGender = (map['gender'] ?? '').toString().trim();
+          final gender = rawGender.isNotEmpty ? rawGender : 'Not Specified';
           final doctor = (map['doctorConsulted'] ?? map['doctor'] ?? '').toString().trim();
+          final medHistory = (map['medicalHistory'] ?? '').toString().trim();
+          final allergies = (map['drugAllergies'] ?? '').toString().trim();
+          final disease = (map['diseaseHistory'] ?? '').toString().trim();
           final regDate = (map['registrationDate'] ?? map['timestamp'] ?? map['date'] ?? '').toString().trim();
           final idVal = (map['id'] ?? '').toString().trim();
 
@@ -675,10 +693,13 @@ class ApiService {
               dob: ex.dob.isNotEmpty ? ex.dob : dob,
               address: ex.address.isNotEmpty ? ex.address : addr,
               gender: ex.gender.isNotEmpty && ex.gender != 'Not Specified' ? ex.gender : gender,
+              medicalHistory: hasMedicalText(ex.medicalHistory) ? ex.medicalHistory : medHistory,
+              drugAllergies: hasMedicalText(ex.drugAllergies) ? ex.drugAllergies : allergies,
+              diseaseHistory: ex.diseaseHistory.isNotEmpty ? ex.diseaseHistory : disease,
             );
           } else {
             results.add(Patient(
-              id: idVal.isNotEmpty ? idVal : (op.isNotEmpty ? 'PAT-$op' : 'PAT-$phone'),
+              id: idVal.isNotEmpty ? idVal : patientRecordId(op, name, phone),
               opNumber: op,
               name: name,
               phone: phone,
@@ -687,6 +708,9 @@ class ApiService {
               address: addr,
               gender: gender,
               doctor: doctor,
+              medicalHistory: medHistory,
+              drugAllergies: allergies,
+              diseaseHistory: disease,
               registrationDate: regDate,
             ));
           }
@@ -714,7 +738,7 @@ class ApiService {
         return results;
       }
     } catch (_) {}
-    return [];
+    return null;
   }
 
   /// Safely retrieves a cell value from a row avoiding RangeError exceptions
@@ -820,6 +844,8 @@ class ApiService {
             'gender': (m['gender'] ?? 'Not Specified').toString().trim(),
             'doctorConsulted': (m['doctorConsulted'] ?? m['doctor'] ?? 'Dr. Jeswin Jose BDS').toString().trim(),
             'medicalHistory': (m['medicalHistory'] ?? '').toString().trim(),
+            'drugAllergies': (m['drugAllergies'] ?? m['allergies'] ?? '').toString().trim(),
+            'chiefComplaint': (m['chiefComplaint'] ?? m['complaint'] ?? '').toString().trim(),
             'diseaseHistory': (m['diseaseHistory'] ?? m['treatment'] ?? '').toString().trim(),
           });
         }
@@ -830,12 +856,16 @@ class ApiService {
     final rows = _parseCsv(text);
     if (rows.isEmpty) return [];
     final first = rows[0];
-    final hasHeader = first.any((h) {
-      final l = h.toLowerCase();
-      return l.contains('name') || l.contains('phone') || l.contains('mobile') || l.contains('op') || l.contains('address');
-    });
+    // A row holding a phone number is a patient, not a header: "Gopal" and "Thoppumpady" both contain "op".
+    final hasHeader = !first.any((c) => _digitsOnly(c).length >= 7) &&
+        first.any((h) {
+          final l = h.toLowerCase();
+          return l.contains('name') || l.contains('phone') || l.contains('mobile') || l.contains('address') ||
+              RegExp(r'\bop\b').hasMatch(l);
+        });
 
     int colOp = -1, colName = 0, colPhone = 1, colAddr = 2, colAge = 3, colGender = 4, colDoc = 5, colMed = 6, colDis = 7;
+    int colAllergy = -1, colChief = -1;
     if (hasHeader) {
       colOp = _findCol(first, ['op number', 'op no', 'opnum', 'op#', 'patient id', 'op', 'id'], -1, excludes: ['option', 'copy', 'hospital', 'operation', 'stop']);
       colName = _findCol(first, ['full name', 'patient name', 'name'], 0, excludes: ['doctor', 'dentist']);
@@ -845,7 +875,9 @@ class ApiService {
       colGender = _findCol(first, ['gender', 'sex'], -1);
       colDoc = _findCol(first, ['doctor', 'consulted', 'dentist'], -1, excludes: ['charge', 'fee']);
       colMed = _findCol(first, ['medical'], -1);
-      colDis = _findCol(first, ['disease', 'complaint', 'treatment'], -1, excludes: ['charge', 'rate', 'nos']);
+      colDis = _findCol(first, ['disease', 'treatment'], -1, excludes: ['charge', 'rate', 'nos']);
+      colAllergy = _findCol(first, ['allerg', 'drug'], -1);
+      colChief = _findCol(first, ['chief', 'complaint'], -1);
     } else if (first.length >= 2 && RegExp(r'^(op|[a-z]{1,4}-?\d+)', caseSensitive: false).hasMatch(first[0]) && !RegExp(r'^\d{10}$').hasMatch(first[0])) {
       colOp = 0; colName = 1; colPhone = 2; colAddr = 3; colAge = 4; colGender = 5; colDoc = 6; colMed = 7; colDis = 8;
     }
@@ -868,6 +900,8 @@ class ApiService {
         'gender': (colGender >= 0 ? _safeCell(r, colGender) : '').isNotEmpty ? _safeCell(r, colGender) : 'Not Specified',
         'doctorConsulted': (colDoc >= 0 ? _safeCell(r, colDoc) : '').isNotEmpty ? _safeCell(r, colDoc) : 'Dr. Jeswin Jose BDS',
         'medicalHistory': colMed >= 0 ? _safeCell(r, colMed) : '',
+        'drugAllergies': colAllergy >= 0 ? _safeCell(r, colAllergy) : '',
+        'chiefComplaint': colChief >= 0 ? _safeCell(r, colChief) : '',
         'diseaseHistory': colDis >= 0 ? _safeCell(r, colDis) : '',
       });
     }
@@ -916,11 +950,13 @@ class ApiService {
             final resolvedAddr = rawAddr.isNotEmpty ? rawAddr : email;
             final dob = item['dob']?.toString().trim() ?? '';
             final parsedAge = _extractAge(dob, item['age']);
-            final gender = item['gender']?.toString().trim() ?? 'Male';
+            final rawGender = item['gender']?.toString().trim() ?? '';
+            final gender = rawGender.isNotEmpty ? rawGender : 'Not Specified';
             final doctor = item['doctorConsulted']?.toString().trim() ?? 'Dr. Jeswin Jose BDS';
             final medHistory = item['medicalHistory']?.toString().trim() ?? 'None';
+            final drugAllergies = item['drugAllergies']?.toString().trim() ?? '';
             final diseaseHistory = item['diseaseHistory']?.toString().trim() ?? '';
-            final latestVisit = item['latestVisit']?.toString().trim() ?? '2026-10-14';
+            final latestVisit = item['latestVisit']?.toString().trim() ?? '';
             final visitsCount = (item['visitsCount'] as num?)?.toInt() ?? 1;
             final totalBilled = (item['totalBilled'] as num?)?.toDouble() ?? 0.0;
 
@@ -1118,10 +1154,11 @@ class ApiService {
                 email: email.isNotEmpty && (ex.email.isEmpty || isNewer) ? email : ex.email,
                 dob: dob.isNotEmpty && (ex.dob.isEmpty || isNewer) ? dob : ex.dob,
                 age: parsedAge > 0 && (ex.age == 0 || isNewer) ? parsedAge : ex.age,
-                gender: gender.isNotEmpty && (ex.gender.isEmpty || isNewer) ? gender : ex.gender,
+                gender: gender != 'Not Specified' && (ex.gender == 'Not Specified' || isNewer) ? gender : ex.gender,
                 address: resolvedAddr.isNotEmpty && (ex.address.isEmpty || isNewer) ? resolvedAddr : ex.address,
                 doctor: doctor.isNotEmpty && (ex.doctor.isEmpty || isNewer) ? doctor : ex.doctor,
                 medicalHistory: medHistory.isNotEmpty && medHistory != 'None' ? medHistory : ex.medicalHistory,
+                drugAllergies: hasMedicalText(drugAllergies) ? drugAllergies : ex.drugAllergies,
                 diseaseHistory: diseaseHistory.isNotEmpty && isNewer ? diseaseHistory : ex.diseaseHistory,
                 registrationDate: isNewer ? latestVisit : ex.registrationDate,
                 totalVisits: mergedVisits.length,
@@ -1130,7 +1167,7 @@ class ApiService {
               );
             } else {
               livePatients.add(Patient(
-                id: phone.isNotEmpty ? 'PAT-$phone' : 'PAT-${name.toLowerCase().replaceAll(' ', '_')}',
+                id: patientRecordId(effectiveOp, name, phone),
                 opNumber: effectiveOp,
                 name: name,
                 phone: phone,
@@ -1141,6 +1178,7 @@ class ApiService {
                 address: resolvedAddr,
                 doctor: doctor,
                 medicalHistory: medHistory,
+                drugAllergies: drugAllergies,
                 diseaseHistory: diseaseHistory,
                 registrationDate: latestVisit,
                 totalVisits: visitsCount,
@@ -1194,7 +1232,7 @@ class ApiService {
             final colTotal = _findCol(headers, ['total', 'amount'], 13);
             final colAdvance = _findCol(headers, ['advance payment', 'advance paid', 'advance'], -1);
             final colBalance = _findCol(headers, ['balance remaining', 'balance due', 'balance'], -1);
-            final colPayMode = _findCol(headers, ['payment', 'mode'], -1);
+            final colPayMode = _findCol(headers, ['payment mode', 'mode', 'payment'], -1, excludes: ['advance']);
             final colInv = _findCol(headers, ['invoice'], 16, excludes: ['drive', 'url']);
             final colVisitId = _findCol(headers, ['visit id', 'visitid'], -1);
             final colVisitStatus = _findCol(headers, ['visit status', 'status'], -1);
@@ -1221,14 +1259,16 @@ class ApiService {
               final resolvedAddr = addrRaw.isNotEmpty ? addrRaw : email;
               final dob = _safeCell(r, colDob);
               final parsedAge = _extractAge(dob, null);
-              final gender = _safeCell(r, colGender).isNotEmpty ? _safeCell(r, colGender) : 'Male';
+              final gender = _safeCell(r, colGender).isNotEmpty ? _safeCell(r, colGender) : 'Not Specified';
               final rawDoc = _safeCell(r, colDoctor);
               final doctor = rawDoc.isNotEmpty ? rawDoc : 'Dr. Jeswin Jose BDS';
               final medHistory = _safeCell(r, colMedHist).isNotEmpty ? _safeCell(r, colMedHist) : 'None';
               final drugAllergies = _safeCell(r, colAllergies).isNotEmpty ? _safeCell(r, colAllergies) : 'None';
               final disease = _safeCell(r, colDisease);
               final treatVal = colTreatment >= 0 ? _safeCell(r, colTreatment) : disease;
-              final treatNotes = treatVal.isNotEmpty ? treatVal : (disease.isNotEmpty ? disease : 'Clinical Dental Checkup');
+              final chiefComp = colChief >= 0 ? _safeCell(r, colChief) : '';
+              // The complaint is not a treatment; receipts must never list it as one.
+              final treatNotes = treatVal.isNotEmpty ? treatVal : (chiefComp.isNotEmpty ? '' : 'Clinical Dental Checkup');
 
               final cCharge = colConsult >= 0 ? (double.tryParse(_safeCell(r, colConsult).replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0) : 0.0;
               final xCharge = colXray >= 0 ? (double.tryParse(_safeCell(r, colXray).replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0) : 0.0;
@@ -1270,7 +1310,6 @@ class ApiService {
               double advAmt = colAdvance >= 0 ? (double.tryParse(_safeCell(r, colAdvance).replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0) : 0.0;
               final rawBalCell = colBalance >= 0 ? _safeCell(r, colBalance).replaceAll(RegExp(r'[^0-9.]'), '') : '';
               double parsedBalCell = rawBalCell.isNotEmpty ? (double.tryParse(rawBalCell) ?? 0.0) : -1.0;
-              final chiefComp = colChief >= 0 ? _safeCell(r, colChief) : '';
               final payTag = PaymentTag.parse(colPayMode >= 0 ? _safeCell(r, colPayMode) : '');
               final payMode = payTag.mode.isNotEmpty ? payTag.mode : 'Cash';
               final isPendingPayMode = payMode.toLowerCase().contains('pending');
@@ -1295,8 +1334,8 @@ class ApiService {
                   : (normVisitDate.isNotEmpty ? normVisitDate : timestamp.split(' ').first);
               final visit = VisitRecord(
                 visitId: rawVisitId,
-                date: visitDate.isNotEmpty ? visitDate : '2026-10-14',
-                appointmentDate: visitDate.isNotEmpty ? visitDate : '2026-10-14',
+                date: visitDate,
+                appointmentDate: visitDate,
                 timestamp: timestamp.isNotEmpty ? timestamp : visitDate,
                 doctor: doctor,
                 notes: visitStatus == 'Pending' ? chiefComp : treatNotes,
@@ -1334,7 +1373,7 @@ class ApiService {
                   email: email.isNotEmpty && (ex.email.isEmpty || isNewer) ? email : ex.email,
                   dob: dob.isNotEmpty && (ex.dob.isEmpty || isNewer) ? dob : ex.dob,
                   age: parsedAge > 0 && (ex.age == 0 || isNewer) ? parsedAge : ex.age,
-                  gender: gender.isNotEmpty && (ex.gender.isEmpty || isNewer) ? gender : ex.gender,
+                  gender: gender != 'Not Specified' && (ex.gender == 'Not Specified' || isNewer) ? gender : ex.gender,
                   address: resolvedAddr.isNotEmpty && (ex.address.isEmpty || isNewer) ? resolvedAddr : ex.address,
                   doctor: doctor.isNotEmpty && (ex.doctor.isEmpty || isNewer) ? doctor : ex.doctor,
                   medicalHistory: medHistory != 'None' && medHistory.isNotEmpty ? medHistory : ex.medicalHistory,
@@ -1347,7 +1386,7 @@ class ApiService {
                 );
               } else {
                 csvPatients.add(Patient(
-                  id: phone.isNotEmpty ? 'PAT-$phone' : 'PAT-${name.toLowerCase().replaceAll(' ', '_')}',
+                  id: patientRecordId(effectiveOp, name, phone),
                   opNumber: effectiveOp,
                   name: name,
                   phone: phone,
@@ -1423,6 +1462,8 @@ class ApiService {
                       age: ex.age > 0 ? ex.age : cp.age,
                       gender: ex.gender.isNotEmpty && ex.gender != 'Not Specified' ? ex.gender : cp.gender,
                       doctor: ex.doctor.isNotEmpty && !ex.doctor.contains('Attending') ? ex.doctor : cp.doctor,
+                      medicalHistory: hasMedicalText(ex.medicalHistory) ? ex.medicalHistory : cp.medicalHistory,
+                      drugAllergies: hasMedicalText(ex.drugAllergies) ? ex.drugAllergies : cp.drugAllergies,
                       totalVisits: mergedVisits.length,
                       visits: mergedVisits,
                     );
@@ -1471,10 +1512,9 @@ class ApiService {
             if (pName.isEmpty && phone.isEmpty) continue;
             if (isDummyAppointment(aptId, pName, phone)) continue;
 
-            final rawDate = _safeCell(r, colDate);
-            final dateStr = rawDate.isNotEmpty ? rawDate : '2026-10-14';
-            final rawTime = _safeCell(r, colTime);
-            final timeSlot = rawTime.isNotEmpty ? rawTime : '10:00 AM';
+            final dateStr = normalizeYmd(_safeCell(r, colDate));
+            if (dateStr.isEmpty) continue;
+            final timeSlot = normalizeTimeSlot(_safeCell(r, colTime));
             final rawDoc = _safeCell(r, colDoctor);
             final doctor = rawDoc.isNotEmpty ? rawDoc : 'Dr. Jeswin Jose BDS';
             final rawReason = _safeCell(r, colReason);
@@ -1489,7 +1529,7 @@ class ApiService {
               phone: phone,
               doctor: doctor,
               date: dateStr,
-              timeSlot: timeSlot.contains('AM') || timeSlot.contains('PM') ? timeSlot : '$timeSlot AM',
+              timeSlot: timeSlot,
               reason: reason,
               status: status == 'Scheduled' ? 'Upcoming' : status,
               notes: notes,
@@ -1528,7 +1568,6 @@ class ApiService {
             } else {
               final rawDate = normalizeYmd(item['date']?.toString() ?? '');
               if (rawDate.isNotEmpty) {
-                final rawTime = (item['time'] ?? '10:00').toString().trim();
                 final st = (item['status'] ?? 'Upcoming').toString().trim();
                 appointments.add(Appointment(
                   id: aptId,
@@ -1536,7 +1575,7 @@ class ApiService {
                   phone: phone,
                   doctor: (item['doctor'] ?? 'Dr. Jeswin Jose BDS').toString().trim(),
                   date: rawDate,
-                  timeSlot: rawTime.contains('AM') || rawTime.contains('PM') ? rawTime : '$rawTime AM',
+                  timeSlot: normalizeTimeSlot((item['time'] ?? '').toString()),
                   reason: (item['reason'] ?? 'General Consultation & Checkup').toString().trim(),
                   status: st == 'Scheduled' ? 'Upcoming' : st,
                   notes: (item['notes'] ?? '').toString().trim(),
@@ -1646,7 +1685,6 @@ class ApiService {
             if (isDummyInvoice(invId, pName, phone)) continue;
 
             String dateStr = rawDate;
-            if (dateStr.isEmpty) dateStr = '2026-10-14';
             final dMatch = RegExp(r'^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})').firstMatch(dateStr);
             if (dMatch != null) {
               final normalized = normalizeYmd(dateStr);
@@ -1711,12 +1749,6 @@ class ApiService {
                   }
                 }
                 if (resolvedTreatment.isNotEmpty) break;
-              }
-              if (resolvedTreatment.isEmpty) {
-                final pMatch = patients.where((p) => samePatientIdentity(p, name: pName, phone: phone, opNumber: rawOp));
-                if (pMatch.isNotEmpty && pMatch.first.diseaseHistory.isNotEmpty) {
-                  resolvedTreatment = pMatch.first.diseaseHistory;
-                }
               }
             }
             if (resolvedTreatment.isEmpty) {

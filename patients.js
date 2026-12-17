@@ -34,6 +34,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const modalDoctorVal = document.getElementById('modalDoctorVal');
     const modalVisitsCountVal = document.getElementById('modalVisitsCountVal');
     const modalMedicalVal = document.getElementById('modalMedicalVal');
+    const modalAllergyVal = document.getElementById('modalAllergyVal');
     const modalDiseaseVal = document.getElementById('modalDiseaseVal');
     const modalBillingSummary = document.getElementById('modalBillingSummary');
     const modalVisitsTimeline = document.getElementById('modalVisitsTimeline');
@@ -67,7 +68,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!toastContainer) return;
         const toast = document.createElement('div');
         toast.className = `toast-item ${type}`;
-        const iconSymbol = type === 'success' ? '✓' : 'ℹ️';
+        const iconSymbol = type === 'success' ? '✓' : (type === 'error' ? '⚠️' : 'ℹ️');
         toast.innerHTML = `
             <div class="toast-icon">${iconSymbol}</div>
             <div class="toast-body">
@@ -333,7 +334,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (downloadSampleCsvBtn) {
         downloadSampleCsvBtn.addEventListener('click', () => {
-            const sample = 'OP Number,Full Name,Phone,Address,Age,Gender,Doctor Consulted,Medical History,Disease History\nOP-2612-101,Asha Nair,9876501234,"Thrissur, Kerala",32,Female,Dr. Jeswin Jose BDS,None,SCALING\n,Rahul Menon,9847001122,"Valakkavu, Thrissur",40,Male,Dr. Jeswin Jose BDS,Diabetes,RCT\n';
+            const sample = 'OP Number,Full Name,Phone,Address,Age,Gender,Doctor Consulted,Medical History,Drug Allergies,Chief Complaint\nOP-2612-101,Asha Nair,9876501234,"Thrissur, Kerala",32,Female,Dr. Jeswin Jose BDS,None,None,Cleaning\n,Rahul Menon,9847001122,"Valakkavu, Thrissur",40,Male,Dr. Jeswin Jose BDS,Diabetes,Penicillin,Tooth pain\n';
             const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -405,7 +406,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     (qClean.length >= 2 && pOpClean.includes(qClean)) ||
                     pEmail.includes(query) || pDoctor.includes(query) || pMed.includes(query);
                 if (!matchQuery && queryDigits.length >= 3) {
-                    matchQuery = pDigits.includes(queryDigits) || queryDigits.includes(pDigits);
+                    matchQuery = pDigits.includes(queryDigits) || (pDigits.length >= 10 && queryDigits.includes(pDigits));
                 }
             }
             if (!matchQuery) return false;
@@ -521,7 +522,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!p) return;
                 const invs = Array.isArray(p.invoices) ? p.invoices : [];
                 const billedVisits = Array.isArray(p.visits)
-                    ? p.visits.filter(v => (v.invoiceNo && v.invoiceNo.trim()) || C.parseNum(v.totalAmount) > 0)
+                    ? p.visits.filter(v => C.parseNum(v.totalAmount) > 0)
                     : [];
                 if (invs.length === 1) {
                     openDirectInvoiceModal(invs[0], p);
@@ -533,7 +534,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const visitInvs = billedVisits.map(v => C.normalizeInvoiceRecord(v, p)).filter(Boolean);
                     openInvoiceSelectorModal(p, visitInvs);
                 } else {
-                    showToast('Pending Billing', 'No invoice generated yet — complete treatment on the Doctor page.');
+                    showToast('Pending Billing', 'No invoice generated yet — complete treatment on the Doctor page.', 'info');
                     openPatientModal(p);
                 }
             });
@@ -553,7 +554,13 @@ document.addEventListener('DOMContentLoaded', () => {
         modalDoctorVal.textContent = C.cleanDoctor(patient.doctorConsulted) || 'Attending Doctor';
         modalVisitsCountVal.textContent = patient.visitsCount || (patient.visits ? patient.visits.length : 1);
         modalMedicalVal.textContent = patient.medicalHistory || 'None reported';
-        modalDiseaseVal.textContent = patient.diseaseHistory || 'None reported';
+        const allergies = String(patient.drugAllergies || '').trim();
+        const hasAllergy = Boolean(allergies) && !/^(none|nil|no|n\/a|-)$/i.test(allergies);
+        if (modalAllergyVal) {
+            modalAllergyVal.textContent = hasAllergy ? `⚠️ ${allergies}` : 'None reported';
+            modalAllergyVal.style.color = hasAllergy ? '#b91c1c' : '';
+        }
+        modalDiseaseVal.textContent = patient.chiefComplaint || patient.diseaseHistory || 'None reported';
 
         const totalBilled = C.parseNum(patient.totalBilled);
         const rawInvoices = Array.isArray(patient.invoices) ? patient.invoices : [];

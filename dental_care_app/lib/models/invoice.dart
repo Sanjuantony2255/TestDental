@@ -107,6 +107,16 @@ class Invoice {
 
   String get doctorConsulted => doctor;
 
+  /// Same grouping as the website's accounts page. Pending comes first: "UPI (Pending)" is not collected money.
+  static String paymentGroup(String mode) {
+    final m = mode.toLowerCase();
+    if (m.contains('pending')) return 'Pending';
+    if (RegExp(r'upi|online|g\s?pay|google\s?pay|phone\s?pe|paytm').hasMatch(m)) return 'UPI';
+    if (m.contains('card')) return 'Card';
+    if (m.isEmpty || m.contains('cash')) return 'Cash';
+    return 'Other';
+  }
+
   Invoice({
     required this.id,
     required this.patientName,
@@ -278,7 +288,9 @@ class Invoice {
     final totalAmount = parseNum(json['totalAmount'] ?? json['total']);
     final advancePayment = parseNum(json['advancePayment'] ?? json['advancePaid'] ?? json['advance']);
     final rawBalance = json['balanceRemaining'] ?? json['balanceDue'] ?? json['balance'];
-    final resolvedTotal = totalAmount > 0 ? totalAmount : (consultationCharge + xrayCharge + pharmacyCharge + tCharge);
+    final customSum = parsedCustom.fold<double>(0.0, (s, c) => s + c.amount);
+    final resolvedTotal =
+        totalAmount > 0 ? totalAmount : (consultationCharge + xrayCharge + pharmacyCharge + tCharge + customSum);
     final paymentMode = (json['paymentMode'] ?? json['payment'] ?? 'Cash').toString();
     final isPendingMode = paymentMode.toLowerCase().contains('pending');
     final parsedBal = rawBalance != null ? parseNum(rawBalance) : -1.0;

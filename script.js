@@ -223,19 +223,39 @@ document.addEventListener('DOMContentLoaded', () => {
     if (modeRevisitBtn) modeRevisitBtn.addEventListener('click', () => setRegistrationMode('revisit'));
     syncOpLockState();
 
+    function setGenderField(rawGender) {
+        if (!genderSelect) return;
+        const gender = String(rawGender || '').trim();
+        const gLow = gender.toLowerCase();
+        let custom = '';
+        if (!gender || gLow === 'not specified') genderSelect.value = '';
+        else if (gLow === 'm' || gLow === 'male') genderSelect.value = 'Male';
+        else if (gLow === 'f' || gLow === 'female') genderSelect.value = 'Female';
+        else {
+            genderSelect.value = 'Other';
+            if (gLow !== 'other') custom = gender;
+        }
+        if (genderCustomInput) genderCustomInput.value = custom;
+        if (genderCustomGroup) genderCustomGroup.style.display = genderSelect.value === 'Other' ? 'flex' : 'none';
+    }
+
     function populatePatientFields(p) {
         if (!p) return;
+        // Clear what the previously loaded patient left behind: their age, doctor or allergies must never carry over.
+        if (ageInput) ageInput.value = '';
+        if (medicalHistorySelect) medicalHistorySelect.value = '';
+        if (medicalHistoryInput) medicalHistoryInput.value = '';
+        if (drugAllergiesInput) drugAllergiesInput.value = '';
+        if (chiefComplaintInput) chiefComplaintInput.value = '';
+        if (doctorSelect) doctorSelect.selectedIndex = 0;
+        if (doctorConsultedInput) doctorConsultedInput.value = '';
+        if (doctorConsultedGroup) doctorConsultedGroup.style.display = 'none';
         if (fullNameInput) fullNameInput.value = p.fullName || p.patientName || p.name || '';
         if (phoneInput) phoneInput.value = p.phone || '';
         if (addressInput) addressInput.value = p.address || (p.email && !p.email.includes('@') ? p.email : '') || '';
         const ageVal = C.extractAgeFromDob(p.dob, p.age);
         if (ageInput && ageVal) ageInput.value = ageVal;
-        if (genderSelect && p.gender) {
-            const gLower = String(p.gender).toLowerCase();
-            if (gLower.startsWith('m')) genderSelect.value = 'Male';
-            else if (gLower.startsWith('f')) genderSelect.value = 'Female';
-            else if (gLower === 'other') genderSelect.value = 'Other';
-        }
+        setGenderField(p.gender);
         if (p.opNumber) setAlreadyRegisteredValidation(p.opNumber);
         else clearAlreadyRegisteredValidation();
 
@@ -377,6 +397,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 5. Auto-Lookup & Explicit Check for Existing Patient (from Google Sheet)
     let isOpLookupInProgress = false;
+    let isOpLookupQueued = false;
+    let lastCheckReachedCloud = true;
 
     function setCheckPatientStatus(msg, type = 'info') {
         if (!checkPatientStatus) return;
@@ -505,10 +527,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ageInput.value = extractedAge;
         }
         if (genderSelect && match.gender && (overwrite || !genderSelect.value)) {
-            const gLow = String(match.gender).toLowerCase();
-            if (gLow.startsWith('m')) genderSelect.value = 'Male';
-            else if (gLow.startsWith('f')) genderSelect.value = 'Female';
-            else if (gLow === 'other') genderSelect.value = 'Other';
+            setGenderField(match.gender);
         }
         return {
             hasOp: Boolean(match.opNumber),
@@ -523,6 +542,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let cloudPool = [];
         if (forceCloud) {
+            lastCheckReachedCloud = false;
             const [syncRes, searchRes] = await Promise.allSettled([
                 C.syncAllFromCloud({ force: true }),
                 queryStr
@@ -532,8 +552,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (syncRes.status === 'fulfilled' && syncRes.value && Array.isArray(syncRes.value.patients)) {
                 cachedDirectoryPatients = syncRes.value.patients;
                 cloudPool.push(...syncRes.value.patients);
+                if (syncRes.value.fromCloud) lastCheckReachedCloud = true;
             }
             if (searchRes.status === 'fulfilled' && searchRes.value && searchRes.value.status === 'success' && Array.isArray(searchRes.value.data)) {
+                lastCheckReachedCloud = true;
                 cloudPool.push(...searchRes.value.data);
             }
         } else {
@@ -610,6 +632,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 const opNote = filled.hasOp ? '' : ' (No OP Number in sheet yet)';
                 setCheckPatientStatus(`✓ Existing Patient Found: ${match.fullName || rawName}${opNote}. ${detailMsg}`, 'found');
                 showToast('Existing Patient Found ✓', `${match.fullName || rawName} • ${detailMsg}`, 'success');
+            } else if (!lastCheckReachedCloud) {
+                clearAlreadyRegisteredValidation();
+                setCheckPatientStatus('⚠️ Could not reach Google Sheet. No match in the records saved on this device — this patient may still exist.', 'warning');
+                showToast('Sheet Not Reachable', 'Only records saved on this device were checked. Please check internet connection.', 'error');
             } else {
                 clearAlreadyRegisteredValidation();
                 setCheckPatientStatus('ℹ️ Not an existing patient — no matching record found in Google Sheet for this Name & Phone Number.', 'not-found');
@@ -642,13 +668,23 @@ document.addEventListener('DOMContentLoaded', () => {
             clearAlreadyRegisteredValidation();
             return;
         }
-        if (isOpLookupInProgress) return;
+        if (isOpLookupInProgress) {
+            isOpLookupQueued = true;
+            return;
+        }
         isOpLookupInProgress = true;
+        const lookupKey = () => `${isRevisitMode}|${fullNameInput ? fullNameInput.value : ''}|${phoneInput.value}`;
+        const startedFor = lookupKey();
         try {
             const match = await lookupPatientFromSheet(fullNameInput ? fullNameInput.value : '', phoneVal, opNumberInput.value, {
                 requireNameAndPhone: !isRevisitMode,
                 forceCloud: false
             });
+            // The form changed while the sheet was answering: this result belongs to what was typed before.
+            if (lookupKey() !== startedFor) {
+                isOpLookupQueued = true;
+                return;
+            }
             if (match) {
                 // On Registration page, only match exact full name + phone so family members sharing a phone are not confused.
                 if (!isRevisitMode) {
@@ -667,9 +703,14 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } catch (_) {} finally {
             isOpLookupInProgress = false;
+            if (isOpLookupQueued) {
+                isOpLookupQueued = false;
+                setTimeout(checkAndFillExistingOpNumber, 0);
+            }
         }
 
-        if (!opNumberInput.value) clearAlreadyRegisteredValidation();
+        // In New Patient mode an auto-filled OP belongs to the previous name, so drop it when nobody matches now.
+        if (!isRevisitMode || !opNumberInput.value) clearAlreadyRegisteredValidation();
     }
 
     if (fullNameInput) {
@@ -840,6 +881,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (medicalHistoryInput) medicalHistoryInput.value = '';
         if (drugAllergiesInput) drugAllergiesInput.value = '';
         if (chiefComplaintInput) chiefComplaintInput.value = '';
+        if (genderCustomGroup) genderCustomGroup.style.display = 'none';
+        if (doctorConsultedGroup) doctorConsultedGroup.style.display = 'none';
         if (registrationDateInput) registrationDateInput.value = C.localDateYmd();
         syncFormApptChips();
         clearAlreadyRegisteredValidation();
@@ -884,6 +927,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const hasDoctorAccess = Boolean(window.DentalPortal && window.DentalPortal.canAccessDoctor && window.DentalPortal.canAccessDoctor());
         const isPatientDetailsOnly = !hasDoctorAccess || (e.submitter === savePatientBtn);
+
+        if (phoneInput && C.digitsOnly(phoneInput.value).length < 10) {
+            showToast('Check Phone Number', 'Enter a valid 10-digit phone number.', 'error');
+            showMessage('Please enter a valid 10-digit phone number.', 'error');
+            phoneInput.focus();
+            return;
+        }
 
         setFormSubmitting(true, e.submitter);
         if (formMessage) formMessage.style.display = 'none';
@@ -946,7 +996,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 return pOp.toLowerCase() === enteredOp.toLowerCase() ||
                     (normEnteredOp.length >= 2 && pOp.toLowerCase().replace(/[^a-z0-9]/g, '') === normEnteredOp);
             });
-            if (opOwner && !C.samePatientIdentity(opOwner, { fullName: data.fullName, phone: data.phone })) {
+            // On a revisit, the same OP and name is the same person even when their phone number has changed.
+            const isOwnerRevisit = Boolean(opOwner && isRevisitMode && normalizePersonName(opOwner.fullName || opOwner.name) === rawName);
+            if (opOwner && !isOwnerRevisit && !C.samePatientIdentity(opOwner, { fullName: data.fullName, phone: data.phone })) {
                 const ownerName = opOwner.fullName || opOwner.name || 'another patient';
                 showToast('Duplicate OP Number', `OP "${enteredOp}" is already assigned to ${ownerName}. OP Number must be unique per customer.`, 'error');
                 showMessage(`OP Number "${enteredOp}" already belongs to ${ownerName}. Please enter a unique OP Number.`, 'error');

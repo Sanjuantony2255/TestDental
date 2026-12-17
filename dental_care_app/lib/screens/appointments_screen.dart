@@ -13,7 +13,10 @@ import '../constants/treatments.dart';
 class AppointmentsScreen extends StatefulWidget {
   final StorageService storage;
 
-  const AppointmentsScreen({super.key, required this.storage});
+  /// When set, the booking form opens right away for this patient.
+  final Patient? bookFor;
+
+  const AppointmentsScreen({super.key, required this.storage, this.bookFor});
 
   @override
   State<AppointmentsScreen> createState() => _AppointmentsScreenState();
@@ -32,6 +35,12 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
     if (widget.storage.patients.isEmpty) {
       widget.storage.syncWithCloud();
     }
+    final bookFor = widget.bookFor;
+    if (bookFor != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openBookAppointmentModal(bookFor);
+      });
+    }
   }
 
   @override
@@ -43,16 +52,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
 
   String _getPatientOp(Appointment apt) {
     if (apt.opNumber.isNotEmpty) return apt.opNumber;
-    final cleanPhone = apt.phone.replaceAll(RegExp(r'\D'), '');
-    final cleanName = apt.patientName.trim().toLowerCase();
+    // Phone and name must both match: family members share a phone, and two patients can share a name.
     for (final p in widget.storage.patients) {
-      final pPhone = p.phone.replaceAll(RegExp(r'\D'), '');
-      final pName = p.name.trim().toLowerCase();
-      if ((cleanPhone.isNotEmpty && pPhone == cleanPhone && cleanName == pName) ||
-          (cleanPhone.isNotEmpty && pPhone == cleanPhone) ||
-          (cleanName.isNotEmpty && pName == cleanName)) {
-        if (p.opNumber.isNotEmpty) return p.opNumber;
-        if (p.id.isNotEmpty) return 'OP-${p.id.replaceAll(RegExp(r'\D'), '')}';
+      if (p.opNumber.isNotEmpty && ApiService.samePatientIdentity(p, name: apt.patientName, phone: apt.phone)) {
+        return p.opNumber;
       }
     }
     return '';
@@ -90,7 +93,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
         '👨‍⚕️ *Doctor:* ${apt.doctor.isNotEmpty ? apt.doctor : "Attending Doctor"}\n'
         '🩺 *Treatment:* ${apt.reason.isNotEmpty ? apt.reason : "Consultation"}\n'
         '$opLine'
-        '📍 *Location:* Manjaly Multi Speciality Dental Care, Angamaly\n\n'
+        '📍 *Location:* Near MJ Supermarket, Valakkavu, Mulayam P.O, Thrissur, Kerala-680751\n\n'
         'Please let us know at least 2 hours in advance if you need to reschedule. Thank you!';
 
     final uri = Uri.parse('https://wa.me/$cleanPhone?text=${Uri.encodeComponent(message)}');
@@ -604,42 +607,31 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
     );
   }
 
-  void _openBookAppointmentModal([String? patientName, String? phone]) {
-    final nameCtrl = TextEditingController(text: patientName ?? '');
-    final phoneCtrl = TextEditingController(text: phone ?? '');
-    final opCtrl = TextEditingController();
+  void _openBookAppointmentModal([Patient? patient]) {
+    final nameCtrl = TextEditingController(text: patient?.name ?? '');
+    final phoneCtrl = TextEditingController(text: patient?.phone ?? '');
+    final opCtrl = TextEditingController(text: patient?.opNumber.trim() ?? '');
     final reasonCtrl = TextEditingController(text: 'CONSULTATION');
     final notesCtrl = TextEditingController();
     DateTime date = DateTime.now();
-    String timeSlot = '10:00 AM';
-    String doctor = kClinicDoctors[0];
+    String timeSlot = '10:00';
+    String doctor = kClinicDoctors.contains(patient?.doctor) ? patient!.doctor : kClinicDoctors[0];
+    String? formError;
+    bool saving = false;
     final manualDoctorCtrl = TextEditingController();
     bool syncPhoneCalendar = true;
 
-    Patient? selectedPatient;
+    Patient? selectedPatient = patient;
     List<Patient> nameSuggestions = [];
     List<Patient> phoneSuggestions = [];
 
-    // Pre-match registered patient if initial values were provided
-    if ((patientName != null && patientName.isNotEmpty) || (phone != null && phone.isNotEmpty)) {
-      final cleanP = (phone ?? '').replaceAll(RegExp(r'\D'), '');
-      final cleanN = (patientName ?? '').trim().toLowerCase();
-      try {
-        final matched = widget.storage.patients.firstWhere((p) {
-          final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
-          final pN = p.name.trim().toLowerCase();
-          return (cleanP.isNotEmpty && pDigits == cleanP) || (cleanN.isNotEmpty && pN == cleanN);
-        });
-        selectedPatient = matched;
-        opCtrl.text = matched.opNumber.trim();
-      } catch (_) {}
+    // The OP number belongs to the chosen patient, so it goes when another name or phone is typed.
+    void dropSelection() {
+      if (opCtrl.text.trim() == selectedPatient?.opNumber.trim()) opCtrl.clear();
+      selectedPatient = null;
     }
 
-    final timeSlots = [
-      '09:30 AM', '10:00 AM', '10:30 AM', '11:00 AM',
-      '11:30 AM', '02:00 PM', '02:30 PM', '04:00 PM', '05:30 PM',
-      'Other (Enter Manually)',
-    ];
+    const timeSlots = _timeSlots;
     final manualTimeSlotCtrl = TextEditingController();
 
     showModalBottomSheet(
@@ -675,9 +667,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
             if (q.isEmpty) {
               setModalState(() {
                 nameSuggestions = [];
-                if (selectedPatient != null && selectedPatient!.name.trim().toLowerCase() != q) {
-                  selectedPatient = null;
-                }
+                if (selectedPatient != null) dropSelection();
               });
               return;
             }
@@ -692,9 +682,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
             setModalState(() {
               nameSuggestions = matches;
               phoneSuggestions = [];
-              if (selectedPatient != null && selectedPatient!.name.trim().toLowerCase() != q) {
-                selectedPatient = null;
-              }
+              if (selectedPatient != null && selectedPatient!.name.trim().toLowerCase() != q) dropSelection();
             });
           }
 
@@ -704,7 +692,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
               setModalState(() {
                 phoneSuggestions = [];
                 if (selectedPatient != null && selectedPatient!.phone.replaceAll(RegExp(r'\D'), '') != qDigits) {
-                  selectedPatient = null;
+                  dropSelection();
                 }
               });
               return;
@@ -718,7 +706,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
               phoneSuggestions = matches;
               nameSuggestions = [];
               if (selectedPatient != null && selectedPatient!.phone.replaceAll(RegExp(r'\D'), '') != qDigits) {
-                selectedPatient = null;
+                dropSelection();
               }
             });
           }
@@ -766,7 +754,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                     ),
                   ),
                   ...list.map((p) {
-                    final op = p.opNumber.isNotEmpty ? p.opNumber : (p.id.isNotEmpty ? 'OP-${p.id.replaceAll(RegExp(r'\D'), '')}' : '');
+                    final op = p.opNumber;
                     return InkWell(
                       onTap: () => selectPatient(p),
                       child: Container(
@@ -932,9 +920,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                           ),
                           InkWell(
                             onTap: () {
-                              setModalState(() {
-                                selectedPatient = null;
-                              });
+                              setModalState(dropSelection);
                             },
                             child: const Icon(Icons.close, size: 16, color: Color(0xFF065F46)),
                           ),
@@ -971,7 +957,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                               context: context,
                               initialDate: date,
                               firstDate: DateTime.now(),
-                              lastDate: DateTime.now().add(const Duration(days: 90)),
+                              lastDate: DateTime.now().add(const Duration(days: 365)),
                             );
                             if (picked != null) setModalState(() => date = picked);
                           },
@@ -998,7 +984,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                     TextField(
                       controller: manualTimeSlotCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Enter Time Slot Manually (e.g. 03:15 PM)',
+                        labelText: 'Enter Time Slot Manually (24-hour, e.g. 15:15)',
                         prefixIcon: Icon(Icons.edit_outlined),
                       ),
                     ),
@@ -1127,15 +1113,32 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                       ),
                     ),
                   ),
+                  if (formError != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      formError!,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFB91C1C)),
+                    ),
+                  ],
                   const SizedBox(height: 18),
                   ElevatedButton(
-                    onPressed: () async {
-                      if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Please enter name and phone')),
-                        );
-                        return;
+                    onPressed: saving ? null : () async {
+                      final manualTime = timeSlot == 'Other (Enter Manually)';
+                      String? problem;
+                      if (nameCtrl.text.trim().isEmpty) {
+                        problem = 'Please enter the patient name.';
+                      } else if (phoneCtrl.text.replaceAll(RegExp(r'\D'), '').length < 10) {
+                        problem = 'Please enter a 10-digit phone number.';
+                      } else if (reasonCtrl.text.trim().isEmpty) {
+                        problem = 'Please enter the treatment or reason.';
+                      } else if (manualTime && !ApiService.isTimeSlot(manualTimeSlotCtrl.text)) {
+                        problem = 'Please enter a valid time, for example 15:15.';
                       }
+                      setModalState(() {
+                        formError = problem;
+                        saving = problem == null;
+                      });
+                      if (problem != null) return;
 
                       final effectiveDoctor = doctor == 'Other (Type Manually)'
                           ? (manualDoctorCtrl.text.trim().isNotEmpty
@@ -1143,12 +1146,11 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                               : 'Attending Doctor')
                           : doctor;
 
-                      final effectiveTimeSlot = timeSlot == 'Other (Enter Manually)'
-                          ? (manualTimeSlotCtrl.text.trim().isNotEmpty ? manualTimeSlotCtrl.text.trim() : '10:00 AM')
-                          : timeSlot;
+                      final effectiveTimeSlot =
+                          ApiService.normalizeTimeSlot(manualTime ? manualTimeSlotCtrl.text : timeSlot);
 
                       final apt = Appointment(
-                        id: 'APT-${DateTime.now().millisecondsSinceEpoch % 100000}',
+                        id: 'APT-LOCAL-${DateTime.now().microsecondsSinceEpoch}',
                         patientName: nameCtrl.text.trim(),
                         phone: phoneCtrl.text.trim(),
                         doctor: effectiveDoctor,
@@ -1161,7 +1163,6 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                       );
 
                       await widget.storage.saveAppointment(apt);
-                      ApiService.syncAppointmentOnline(apt);
 
                       if (syncPhoneCalendar) {
                         _syncAppointmentToDeviceCalendar(apt);
@@ -1174,7 +1175,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                         SnackBar(
                           content: Text(
                             syncPhoneCalendar
-                                ? '✓ Appointment booked & synced to this Phone\'s Google Calendar for ${apt.patientName}!'
+                                ? '✓ Appointment booked for ${apt.patientName}. Save it in the calendar that opens.'
                                 : '✓ Appointment booked for ${apt.patientName}!',
                           ),
                           backgroundColor: AppTheme.primaryTeal,
@@ -1199,16 +1200,16 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
 
 
   void _openRescheduleDialog(Appointment apt) {
-    DateTime date = DateTime.tryParse(apt.date) ?? DateTime.now();
+    final today = DateUtils.dateOnly(DateTime.now());
+    final booked = DateTime.tryParse(apt.date) ?? today;
+    // The picker cannot open on a past day, which an overdue appointment has.
+    DateTime date = booked.isBefore(today) ? today : booked;
     String timeSlot = apt.timeSlot;
+    String? timeError;
     final notesCtrl = TextEditingController(text: apt.notes);
     bool syncPhoneCalendar = true;
 
-    final timeSlots = [
-      '09:30 AM', '10:00 AM', '10:30 AM', '11:00 AM',
-      '11:30 AM', '02:00 PM', '02:30 PM', '04:00 PM', '05:30 PM',
-      'Other (Enter Manually)',
-    ];
+    const timeSlots = _timeSlots;
     final manualTimeSlotCtrl = TextEditingController(
       text: timeSlots.contains(timeSlot) ? '' : timeSlot,
     );
@@ -1230,8 +1231,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                     final picked = await showDatePicker(
                       context: context,
                       initialDate: date,
-                      firstDate: DateTime.now(),
-                      lastDate: DateTime.now().add(const Duration(days: 90)),
+                      firstDate: today,
+                      lastDate: DateTime(today.year + 1, today.month, today.day).isBefore(date)
+                          ? date
+                          : DateTime(today.year + 1, today.month, today.day),
                     );
                     if (picked != null) setDialogState(() => date = picked);
                   },
@@ -1252,9 +1255,10 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                   const SizedBox(height: 12),
                   TextField(
                     controller: manualTimeSlotCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Enter New Time Slot Manually (e.g. 03:15 PM)',
-                      prefixIcon: Icon(Icons.edit_outlined),
+                    decoration: InputDecoration(
+                      errorText: timeError,
+                      labelText: 'Enter New Time Slot Manually (24-hour, e.g. 15:15)',
+                      prefixIcon: const Icon(Icons.edit_outlined),
                     ),
                   ),
                 ],
@@ -1312,9 +1316,12 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
             ElevatedButton(
               onPressed: () async {
                 final dateStr = DateFormat('yyyy-MM-dd').format(date);
-                final effectiveTimeSlot = timeSlot == 'Other (Enter Manually)'
-                    ? (manualTimeSlotCtrl.text.trim().isNotEmpty ? manualTimeSlotCtrl.text.trim() : apt.timeSlot)
-                    : timeSlot;
+                final typed = timeSlot == 'Other (Enter Manually)' ? manualTimeSlotCtrl.text : timeSlot;
+                if (!ApiService.isTimeSlot(typed)) {
+                  setDialogState(() => timeError = 'Enter a valid time, for example 15:15');
+                  return;
+                }
+                final effectiveTimeSlot = ApiService.normalizeTimeSlot(typed);
                 await widget.storage.rescheduleAppointment(
                   apt.id,
                   dateStr,
@@ -1323,18 +1330,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                   notesCtrl.text.trim(),
                 );
 
-                final updatedApt = Appointment(
-                  id: apt.id,
-                  patientName: apt.patientName,
-                  phone: apt.phone,
-                  doctor: apt.doctor,
-                  date: dateStr,
-                  timeSlot: effectiveTimeSlot,
-                  reason: apt.reason,
-                  notes: notesCtrl.text.trim(),
-                  status: apt.status,
-                  opNumber: apt.opNumber,
-                );
+                final updatedApt =
+                    apt.copyWith(date: dateStr, timeSlot: effectiveTimeSlot, notes: notesCtrl.text.trim());
 
                 if (syncPhoneCalendar) {
                   _syncAppointmentToDeviceCalendar(updatedApt);
@@ -1347,7 +1344,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                   SnackBar(
                     content: Text(
                       syncPhoneCalendar
-                          ? '✓ Rescheduled & synced to this Phone\'s Google Calendar!'
+                          ? '✓ Rescheduled. Save the new time in the calendar that opens.'
                           : '✓ Appointment rescheduled successfully!',
                     ),
                     backgroundColor: AppTheme.primaryTeal,
@@ -1367,6 +1364,35 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
     );
   }
 
+  static const _timeSlots = [
+    '09:30', '10:00', '10:30', '11:00', '11:30', '14:00', '14:30', '16:00', '17:30',
+    'Other (Enter Manually)',
+  ];
+
+  Future<void> _cancelAppointment(Appointment apt) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel Appointment?'),
+        content: Text('${apt.patientName}, ${apt.date} at ${apt.timeSlot}'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFB91C1C), foregroundColor: Colors.white),
+            child: const Text('Cancel Appointment'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await widget.storage.updateAppointmentStatus(apt.id, 'Cancelled');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Appointment cancelled for ${apt.patientName}')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
@@ -1377,13 +1403,15 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
       animation: widget.storage,
       builder: (context, _) {
         final allApts = widget.storage.appointments;
-        final todayApts = allApts.where((a) => a.date == todayStr).toList();
-        final tomorrowApts = allApts.where((a) => a.date == tomorrowStr).toList();
+        // Cancelled and completed appointments need no reminder; they stay visible under Date Filter and All.
+        bool isOpen(Appointment a) => a.status != 'Cancelled' && a.status != 'Completed';
+        final todayApts = allApts.where((a) => a.date == todayStr && a.status != 'Cancelled').toList();
+        final tomorrowApts = allApts.where((a) => a.date == tomorrowStr && isOpen(a)).toList();
         final upcomingApts = allApts.where((a) {
           try {
             final dt = DateTime.parse(a.date);
             final today = DateTime.parse(todayStr);
-            return dt.isAfter(today) && a.status != 'Cancelled';
+            return dt.isAfter(today) && isOpen(a);
           } catch (_) {
             return false;
           }
@@ -1400,6 +1428,7 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
           final aDigits = a.phone.replaceAll(RegExp(r'\D'), '');
           return a.patientName.toLowerCase().contains(query) ||
               a.phone.contains(query) ||
+              ApiService.matchesOpQuery(_getPatientOp(a), query) ||
               (qDigits.length >= 3 && aDigits.contains(qDigits)) ||
               a.doctor.toLowerCase().contains(query) ||
               a.reason.toLowerCase().contains(query) ||
@@ -1582,8 +1611,8 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                               final picked = await showDatePicker(
                                 context: context,
                                 initialDate: _selectedDate,
-                                firstDate: DateTime(2025),
-                                lastDate: DateTime(2028),
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2100),
                               );
                               if (picked != null) setState(() => _selectedDate = picked);
                             },
@@ -1850,6 +1879,14 @@ class _AppointmentsScreenState extends State<AppointmentsScreen> with SingleTick
                             textStyle: const TextStyle(fontSize: 12),
                           ),
                           child: const Text('Reschedule'),
+                        ),
+                        TextButton(
+                          onPressed: () => _cancelAppointment(apt),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFFB91C1C),
+                            textStyle: const TextStyle(fontSize: 12),
+                          ),
+                          child: const Text('Cancel'),
                         ),
                         const SizedBox(width: 4),
                         ElevatedButton(

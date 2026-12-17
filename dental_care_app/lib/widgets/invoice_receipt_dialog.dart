@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
@@ -25,6 +27,14 @@ class InvoiceItemRow {
     required this.rate,
     required this.amount,
   });
+}
+
+class _DrawnText {
+  final pw.MemoryImage image;
+  final double width;
+  final double height;
+
+  const _DrawnText(this.image, this.width, this.height);
 }
 
 class InvoiceReceiptDialog extends StatelessWidget {
@@ -211,14 +221,15 @@ class InvoiceReceiptDialog extends StatelessWidget {
 
   /// Generates printable standalone HTML matching reference image exactly
   static String generatePrintableHtml(Invoice inv) {
+    final esc = const HtmlEscape().convert;
     final items = getInvoiceItemRows(inv);
-    final billNo = cleanBillNo(inv.id);
+    final billNo = esc(cleanBillNo(inv.id));
     final dateStr = formatDate(inv.date);
 
     final itemRowsHtml = items.map((it) {
       return '''<tr>
         <td style="text-align: center; border-left: 1px solid #000; border-right: 1px solid #000; padding: 6px 8px;">${it.index}</td>
-        <td style="text-align: left; border-right: 1px solid #000; padding: 6px 8px;">${it.treatment}</td>
+        <td style="text-align: left; border-right: 1px solid #000; padding: 6px 8px;">${esc(it.treatment)}</td>
         <td style="text-align: center; border-right: 1px solid #000; padding: 6px 8px;">${it.nos}</td>
         <td style="text-align: right; border-right: 1px solid #000; padding: 6px 8px;">${it.rate.toStringAsFixed(2)}</td>
         <td style="text-align: right; border-right: 1px solid #000; padding: 6px 8px;">${it.amount.toStringAsFixed(2)}</td>
@@ -299,23 +310,23 @@ class InvoiceReceiptDialog extends StatelessWidget {
                 <div class="meta-field">
                     <span class="meta-label">Name</span>
                     <span class="meta-sep">:</span>
-                    <span class="meta-val">${inv.patientName}</span>
+                    <span class="meta-val">${esc(inv.patientName)}</span>
                 </div>
                 ${inv.phone.isNotEmpty ? '''<div class="meta-field">
                     <span class="meta-label">Phone</span>
                     <span class="meta-sep">:</span>
-                    <span class="meta-val">${inv.phone}</span>
+                    <span class="meta-val">${esc(inv.phone)}</span>
                 </div>''' : ''}
                 <div class="meta-field">
                     <span class="meta-label">Address</span>
                     <span class="meta-sep">:</span>
-                    <span class="meta-val">${inv.address.isNotEmpty ? inv.address : '-'}</span>
+                    <span class="meta-val">${inv.address.isNotEmpty ? esc(inv.address) : '-'}</span>
                 </div>
             </div>
             <div class="meta-right" style="text-align: right;">
                 <div>Date : $dateStr</div>
-                <div style="margin-top: 4px;">OP No : ${inv.opNumber.isNotEmpty ? inv.opNumber : '-'}</div>
-                ${inv.doctorConsulted.isNotEmpty ? '''<div style="margin-top: 4px;">Doctor : ${inv.doctorConsulted}</div>''' : ''}
+                <div style="margin-top: 4px;">OP No : ${inv.opNumber.isNotEmpty ? esc(inv.opNumber) : '-'}</div>
+                ${inv.doctorConsulted.isNotEmpty ? '''<div style="margin-top: 4px;">Doctor : ${esc(inv.doctorConsulted)}</div>''' : ''}
             </div>
         </div>
 
@@ -354,7 +365,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
                 </div>
                 <div class="adv-bal-item">
                     <span class="adv-bal-lbl">Payment Mode:</span>
-                    <span class="adv-bal-val">${inv.paymentMode}</span>
+                    <span class="adv-bal-val">${esc(inv.paymentMode)}</span>
                 </div>
             </div>
         </div>
@@ -387,6 +398,49 @@ class InvoiceReceiptDialog extends StatelessWidget {
     return null;
   }
 
+  static String _toLatin(String s) => s
+      .replaceAll(RegExp('[\u2018\u2019]'), "'")
+      .replaceAll(RegExp('[\u201C\u201D]'), '"')
+      .replaceAll(RegExp('[\u2013\u2014]'), '-')
+      .replaceAll('\u2026', '...')
+      .replaceAll('\u2022', '-')
+      .replaceAll('\u20B9', 'Rs. ')
+      .replaceAll(RegExp('[\u200B-\u200F\uFEFF]'), '');
+
+  static bool _latinOnly(String s) => _toLatin(s).runes.every((r) => r <= 0xFF);
+
+  static Future<_DrawnText> _drawText(String text, double size, double maxWidth, {bool bold = false}) async {
+    const scale = 4.0; // sharp in print
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: const Color(0xFF000000),
+          fontSize: size,
+          fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+          fontFamilyFallback: const ['Noto Sans Malayalam', 'Nirmala UI'],
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+    )..layout(maxWidth: maxWidth);
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(scale);
+    painter.paint(canvas, Offset.zero);
+    final width = painter.width, height = painter.height;
+    painter.dispose();
+    final image =
+        await recorder.endRecording().toImage(max(1, (width * scale).ceil()), max(1, (height * scale).ceil()));
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    return _DrawnText(pw.MemoryImage(png!.buffer.asUint8List()), width, height);
+  }
+
+  /// Base name for saved files. A bill number such as "12/2026" must not become a folder.
+  static String fileBaseName(Invoice inv) {
+    String safe(String s) => s.trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    return ['Invoice', safe(inv.id), safe(inv.patientName)].where((s) => s.isNotEmpty).join('_');
+  }
+
   /// Generates crisp vector PDF matching the reference invoice image exactly
   static Future<Uint8List> generateInvoicePdfBytes(Invoice inv) async {
     final pdf = pw.Document();
@@ -399,6 +453,34 @@ class InvoiceReceiptDialog extends StatelessWidget {
     final items = getInvoiceItemRows(inv);
     final billNo = cleanBillNo(inv.id);
     final dateStr = formatDate(inv.date);
+
+    // The PDF's own font has Latin letters only. Other scripts are drawn by the phone's text engine, which also joins
+    // and reorders Malayalam letters correctly, and placed as pictures.
+    const leftWidth = 250.0, rightWidth = 190.0, treatmentWidth = 290.0;
+    final drawn = <String, _DrawnText>{};
+    Future<void> draw(String text, double size, double width, {bool bold = false}) async {
+      if (!_latinOnly(text)) drawn['$text|$size'] = await _drawText(text, size, width, bold: bold);
+    }
+
+    pw.Widget txt(String text, double size, {bool bold = false, pw.TextAlign? align}) {
+      final image = drawn['$text|$size'];
+      if (image != null) return pw.Image(image.image, width: image.width, height: image.height);
+      return pw.Text(
+        _toLatin(text),
+        textAlign: align,
+        style: pw.TextStyle(fontSize: size, fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal),
+      );
+    }
+
+    final doctorLine = 'Doctor : ${inv.doctorConsulted}';
+    await draw(inv.patientName, 10, leftWidth);
+    await draw(inv.address, 10, leftWidth);
+    await draw(doctorLine, 10, rightWidth, bold: true);
+    await draw(inv.paymentMode, 9, 80, bold: true);
+    for (final it in items) {
+      await draw(it.treatment, 9.5, treatmentWidth);
+    }
+    final spacer = (120.0 - (items.length - 1) * 22).clamp(8.0, 120.0);
 
     pdf.addPage(
       pw.Page(
@@ -447,7 +529,8 @@ class InvoiceReceiptDialog extends StatelessWidget {
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Column(
+                  pw.Expanded(
+                    child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
                       pw.Row(children: [
@@ -465,7 +548,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
                           child: pw.Text('Name', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
                         ),
                         pw.Text(':  ', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
-                        pw.Text(inv.patientName, style: const pw.TextStyle(fontSize: 10)),
+                        pw.Expanded(child: pw.Align(alignment: pw.Alignment.centerLeft, child: txt(inv.patientName, 10))),
                       ]),
                       if (inv.phone.isNotEmpty) ...[
                         pw.SizedBox(height: 4),
@@ -479,17 +562,21 @@ class InvoiceReceiptDialog extends StatelessWidget {
                         ]),
                       ],
                       pw.SizedBox(height: 4),
-                      pw.Row(children: [
+                      pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
                         pw.Container(
                           width: 55,
                           child: pw.Text('Address', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
                         ),
                         pw.Text(':  ', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
-                        pw.Text(inv.address, style: const pw.TextStyle(fontSize: 10)),
+                        pw.Expanded(child: pw.Align(alignment: pw.Alignment.centerLeft, child: txt(inv.address, 10))),
                       ]),
                     ],
                   ),
-                  pw.Column(
+                  ),
+                  pw.SizedBox(width: 12),
+                  pw.SizedBox(
+                    width: rightWidth,
+                    child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.end,
                     children: [
                       pw.Text('Date : $dateStr', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
@@ -499,9 +586,10 @@ class InvoiceReceiptDialog extends StatelessWidget {
                       ],
                       if (inv.doctorConsulted.isNotEmpty) ...[
                         pw.SizedBox(height: 4),
-                        pw.Text('Doctor : ${inv.doctorConsulted}', style: const pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                        txt(doctorLine, 10, bold: true, align: pw.TextAlign.right),
                       ],
                     ],
+                  ),
                   ),
                 ],
               ),
@@ -566,7 +654,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
                         ),
                         pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(vertical: 6, horizontal: 6),
-                          child: pw.Text(it.treatment, style: const pw.TextStyle(fontSize: 9.5)),
+                          child: pw.Align(alignment: pw.Alignment.centerLeft, child: txt(it.treatment, 9.5)),
                         ),
                         pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(vertical: 6, horizontal: 4),
@@ -593,11 +681,11 @@ class InvoiceReceiptDialog extends StatelessWidget {
                   // Spacer row to match real paper receipt height
                   pw.TableRow(
                     children: [
-                      pw.Container(height: 120),
-                      pw.Container(height: 120),
-                      pw.Container(height: 120),
-                      pw.Container(height: 120),
-                      pw.Container(height: 120),
+                      pw.Container(height: spacer),
+                      pw.Container(height: spacer),
+                      pw.Container(height: spacer),
+                      pw.Container(height: spacer),
+                      pw.Container(height: spacer),
                     ],
                   ),
                 ],
@@ -692,7 +780,12 @@ class InvoiceReceiptDialog extends StatelessWidget {
                               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                               children: [
                                 pw.Text('Payment Mode:', style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                                pw.Text(inv.paymentMode, style: const pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                                pw.Expanded(
+                                  child: pw.Align(
+                                    alignment: pw.Alignment.centerRight,
+                                    child: txt(inv.paymentMode, 9, bold: true, align: pw.TextAlign.right),
+                                  ),
+                                ),
                               ],
                             ),
                           ),
@@ -770,8 +863,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
   static Future<void> downloadInvoicePdf(BuildContext context, Invoice inv) async {
     try {
       final pdfBytes = await generateInvoicePdfBytes(inv);
-      final cleanName = inv.patientName.replaceAll(RegExp(r'\s+'), '_').replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '');
-      final filename = 'Invoice_${inv.id}_$cleanName.pdf';
+      final filename = '${fileBaseName(inv)}.pdf';
 
       final tempDir = Directory.systemTemp;
       final tempFile = File('${tempDir.path}/$filename');
@@ -801,7 +893,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
       }
 
       await Printing.layoutPdf(
-        name: 'Invoice_${inv.id}_$cleanName',
+        name: fileBaseName(inv),
         onLayout: (format) async => pdfBytes,
       );
 
@@ -826,8 +918,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
     } catch (e) {
       try {
         final pdfBytes = await generateInvoicePdfBytes(inv);
-        final cleanName = inv.patientName.replaceAll(RegExp(r'\s+'), '_').replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '');
-        final filename = 'Invoice_${inv.id}_$cleanName.pdf';
+        final filename = '${fileBaseName(inv)}.pdf';
         final tempFile = File('${Directory.systemTemp.path}/$filename');
         await tempFile.writeAsBytes(pdfBytes, flush: true);
         await Share.shareXFiles(
@@ -848,8 +939,7 @@ class InvoiceReceiptDialog extends StatelessWidget {
   static Future<void> shareInvoicePdfOnWhatsApp(BuildContext context, Invoice inv) async {
     try {
       final pdfBytes = await generateInvoicePdfBytes(inv);
-      final cleanName = inv.patientName.replaceAll(RegExp(r'\s+'), '_').replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '');
-      final filename = 'Invoice_${inv.id}_$cleanName.pdf';
+      final filename = '${fileBaseName(inv)}.pdf';
 
       final tempDir = Directory.systemTemp;
       final tempFile = File('${tempDir.path}/$filename');

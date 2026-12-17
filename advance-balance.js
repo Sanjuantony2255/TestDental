@@ -59,7 +59,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const toast = document.createElement('div');
         toast.className = `toast-item ${type}`;
         toast.innerHTML = `
-            <div class="toast-icon">${type === 'success' ? '✓' : 'ℹ️'}</div>
+            <div class="toast-icon">${type === 'success' ? '✓' : (type === 'error' ? '⚠️' : 'ℹ️')}</div>
             <div class="toast-body">
                 <div class="toast-title">${C.escapeHtml(title)}</div>
                 <div class="toast-msg">${C.escapeHtml(message)}</div>
@@ -134,7 +134,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (settleFullBalanceBtn) settleFullBalanceBtn.innerHTML = `<span>✓</span> Pay Full Balance (₹${bal.toFixed(2)})`;
         if (settlePaymentModeSelect) {
             const pm = (resolved.paymentMode || '').toLowerCase();
-            if (pm.includes('upi') || pm.includes('online') || pm.includes('gpay')) settlePaymentModeSelect.value = 'UPI / Online';
+            if (C.paymentGroup(pm) === 'UPI') settlePaymentModeSelect.value = 'UPI / Online';
             else if (pm.includes('card')) settlePaymentModeSelect.value = 'Card';
             else if (pm.includes('bank')) settlePaymentModeSelect.value = 'Bank Transfer';
             else settlePaymentModeSelect.value = 'Cash';
@@ -442,10 +442,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (exportCsvBtn) {
         exportCsvBtn.addEventListener('click', () => {
             const rows = getFilteredList();
-            const header = ['Invoice No', 'Date', 'OP No', 'Patient Name', 'Phone', 'Doctor', 'Total Amount', 'Advance Paid', 'Balance Remaining', 'Payment Mode'];
-            const csvLines = [header.join(',')];
-            rows.forEach(inv => {
-                const cells = [
+            if (rows.length === 0) {
+                showToast('Nothing to Export', 'No records match the current filter.', 'error');
+                return;
+            }
+            C.downloadCsv(`Advance_Balance_${C.localDateYmd()}.csv`, [
+                ['Invoice No', 'Date', 'OP No', 'Patient Name', 'Phone', 'Doctor', 'Total Amount', 'Advance Paid', 'Balance Remaining', 'Payment Mode'],
+                ...rows.map(inv => [
                     C.cleanBillNo(inv.invoiceNo),
                     C.formatDisplayDate(inv.date || inv.timestamp),
                     inv.opNumber || '',
@@ -456,18 +459,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     C.parseNum(inv.advancePayment).toFixed(2),
                     C.parseNum(inv.balanceRemaining).toFixed(2),
                     inv.paymentMode || 'Cash'
-                ].map(v => `"${String(v).replace(/"/g, '""')}"`);
-                csvLines.push(cells.join(','));
-            });
-            const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `Advance_Balance_${C.localDateYmd()}.csv`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+                ])
+            ]);
         });
     }
 

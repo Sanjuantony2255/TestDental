@@ -423,7 +423,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         const initials = getInitials(p.fullName);
                         const doctor = C.cleanDoctor(v.doctorConsulted || p.doctorConsulted) || 'Attending Doctor';
                         const ageVal = C.extractAgeFromDob(p.dob, p.age);
-                        const complaint = v.chiefComplaint || v.diseaseHistory || p.chiefComplaint || '';
+                        const complaint = complaintOf(v, item.status);
                         const allergies = v.drugAllergies || p.drugAllergies || '';
                         const treatment = v.treatment || '';
                         const totalAmt = C.parseNum(v.totalAmount);
@@ -534,6 +534,17 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function refreshQueueFromCache() {
+        const cachedList = C.getCachedSnapshot().patients || [];
+        // The cache keeps only the most recent patients: hold on to the older ones already on screen.
+        const older = allPatientsList.filter(p => !cachedList.some(c => C.samePatientIdentity(c, p)));
+        allPatientsList = [...cachedList, ...older];
+        queueItems = buildQueueItems(allPatientsList);
+        populateDoctorFilterDropdown(queueItems);
+        updateCounters(queueItems);
+        renderQueueList();
+    }
+
     async function loadDoctorQueue(force = false) {
         const cached = C.getCachedSnapshot();
         if (cached.patients.length > 0) {
@@ -611,7 +622,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (docDisplayTotal) docDisplayTotal.textContent = total.toFixed(2);
 
         const advRaw = docAdvancePayment ? docAdvancePayment.value.trim() : '';
-        const isPendingMode = Boolean(docPaymentMode && String(docPaymentMode.value).toLowerCase().includes('pending'));
+        // The mode may also be typed by hand, for example "Pending Payment".
+        const modeText = `${docPaymentMode?.value || ''} ${docPaymentMode?.value === 'Other' ? (docPaymentModeCustom?.value || '') : ''}`;
+        const isPendingMode = modeText.toLowerCase().includes('pending');
         const parsedAdv = C.roundMoney(Math.max(0, parseFloat(advRaw) || 0));
         let advAmt = 0;
         let balAmt = 0;
@@ -623,7 +636,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return { total, advAmt, balAmt };
     }
 
-    [docConsultationCharge, docTreatmentCharge, docXrayCharge, docPharmacyCharge, docAdvancePayment].forEach(el => {
+    [docConsultationCharge, docTreatmentCharge, docXrayCharge, docPharmacyCharge, docAdvancePayment, docPaymentModeCustom].forEach(el => {
         if (el) el.addEventListener('input', calculateDocTotal);
     });
     if (docPaymentMode) {
@@ -778,12 +791,22 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    if (docMedicalHistoryInput && docMedicalHistorySelect) {
+        docMedicalHistoryInput.addEventListener('input', () => {
+            if (!docMedicalHistoryInput.value.trim()) docMedicalHistorySelect.value = '';
+        });
+    }
+
+    /** The complaint of one visit. After billing, diseaseHistory holds "complaint - treatment" and is not used. */
+    function complaintOf(visit, status) {
+        if (visit.chiefComplaint) return visit.chiefComplaint;
+        return status === 'Pending' && !visit.treatment ? (visit.diseaseHistory || '') : '';
+    }
+
     function getEffectiveDocMedicalHistory() {
         const inp = (docMedicalHistoryInput?.value || '').trim();
         if (inp && inp !== 'None' && inp !== 'No Significant Medical History') return inp;
-        const sel = (docMedicalHistorySelect?.value || '').trim();
-        if (sel && sel !== 'Other' && sel !== 'None') return sel;
-        return '';
+        return ''; // the list only fills this box, so a cleared box means cleared history
     }
 
     // Open View Modal for a Patient Visit
@@ -809,7 +832,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (docSumDate) docSumDate.textContent = C.formatDisplayDate(v.appointmentDate || v.date || v.timestamp || p.latestVisit);
         if (docSumAddress) docSumAddress.textContent = p.address || p.email || 'None';
         if (docSumMed) docSumMed.textContent = p.medicalHistory || 'None reported';
-        if (docSumComplaint) docSumComplaint.textContent = v.chiefComplaint || v.diseaseHistory || p.chiefComplaint || 'None recorded';
+        if (docSumComplaint) docSumComplaint.textContent = complaintOf(v, status) || 'None recorded';
 
         const allergies = v.drugAllergies || p.drugAllergies || '';
         if (docSumAllergyBox && docSumAllergyText) {
@@ -854,7 +877,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const allergiesClean = (allergies && allergies.toLowerCase() !== 'none') ? allergies : '';
         if (docDrugAllergiesInput) docDrugAllergiesInput.value = allergiesClean;
 
-        if (docChiefComplaintInput) docChiefComplaintInput.value = v.chiefComplaint || v.diseaseHistory || '';
+        if (docChiefComplaintInput) docChiefComplaintInput.value = complaintOf(v, status);
         const existingTreat = (status === 'Pending' && !v.treatment) ? '' : (v.treatment || '');
         if (docTreatmentInput) docTreatmentInput.value = existingTreat;
         const isKnownTreat = C.CLINIC_TREATMENTS.includes(existingTreat);
@@ -906,66 +929,7 @@ document.addEventListener('DOMContentLoaded', () => {
             C.parseCustomCharges(v.customCharges).forEach(cc => addCustomChargeRow(cc.title, cc.amount));
         }
 
-        if (docModalSaveAssessmentBtn) {
-        docModalSaveAssessmentBtn.addEventListener('click', async () => {
-            if (!activeEntry) return;
-            const p = activeEntry.patient;
-            const v = activeEntry.visit;
-            const medHistoryVal = getEffectiveDocMedicalHistory();
-            const allergiesVal = (docDrugAllergiesInput?.value || '').trim();
-            const complaint = (docChiefComplaintInput?.value || '').trim();
-            const docName = (docDoctorSelect?.value === 'Other'
-                ? (docDoctorCustomInput?.value || '').trim()
-                : docDoctorSelect?.value) || 'Dr. Jeswin Jose BDS';
-
-            docModalSaveAssessmentBtn.disabled = true;
-            docModalSaveAssessmentBtn.textContent = 'Saving...';
-            try {
-                const res = await C.saveClinicalAssessment({
-                    visitId: v.visitId || '',
-                    invoiceNo: v.invoiceNo || '',
-                    opNumber: p.opNumber || '',
-                    phone: p.phone || '',
-                    fullName: p.fullName || '',
-                    visitDate: activeEntry.visitDateYmd || C.normalizeYmd(v.appointmentDate || v.date || v.timestamp || p.latestVisit),
-                    visitIndex: typeof activeEntry.visitIndex === 'number' ? activeEntry.visitIndex : -1,
-                    doctorConsulted: docName,
-                    medicalHistory: medHistoryVal,
-                    drugAllergies: allergiesVal,
-                    chiefComplaint: complaint
-                });
-
-                const snap = C.getCachedSnapshot();
-                allPatientsList = snap.patients || allPatientsList;
-                queueItems = buildQueueItems(allPatientsList);
-                populateDoctorFilterDropdown(queueItems);
-                updateCounters(queueItems);
-                renderQueueList();
-
-                if (docSumMed) docSumMed.textContent = medHistoryVal || 'None reported';
-                if (docSumComplaint) docSumComplaint.textContent = complaint || 'None recorded';
-                if (docSumAllergyBox && docSumAllergyText) {
-                    if (allergiesVal && allergiesVal.toLowerCase() !== 'none') {
-                        docSumAllergyText.textContent = allergiesVal;
-                        docSumAllergyBox.style.display = 'block';
-                    } else {
-                        docSumAllergyBox.style.display = 'none';
-                    }
-                }
-
-                showToast(
-                    res.synced ? 'Assessment Saved & Synced 🩺' : 'Assessment Saved Locally 🩺',
-                    `Clinical assessment updated for ${p.fullName || 'Patient'}.`,
-                    res.synced ? 'success' : 'info'
-                );
-            } finally {
-                docModalSaveAssessmentBtn.disabled = false;
-                docModalSaveAssessmentBtn.innerHTML = '<span>💾</span> Save Assessment';
-            }
-        });
-    }
-
-    if (docModalMarkCompletedBtn) {
+        if (docModalMarkCompletedBtn) {
             docModalMarkCompletedBtn.disabled = (status === 'Completed');
             docModalMarkCompletedBtn.innerHTML = status === 'Completed'
                 ? '<span>✅</span> Completed'
@@ -1010,6 +974,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (!treatName && total <= 0) {
                 showToast('Enter Treatment or Charges', 'Please select a treatment or enter charges before generating the invoice.', 'error');
+                return;
+            }
+            if (advAmt > total) {
+                showToast('Check Advance Payment', `Advance ₹${advAmt.toFixed(2)} is more than the total ₹${total.toFixed(2)}.`, 'error');
+                if (docAdvancePayment) docAdvancePayment.focus();
                 return;
             }
 
@@ -1069,12 +1038,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     notes: (docBillingNotes?.value || '').trim()
                 });
 
-                const snap = C.getCachedSnapshot();
-                allPatientsList = snap.patients || allPatientsList;
-                queueItems = buildQueueItems(allPatientsList);
-                populateDoctorFilterDropdown(queueItems);
-                updateCounters(queueItems);
-                renderQueueList();
+                refreshQueueFromCache();
 
                 // Update activeEntry reference so Mark as Completed inside Invoice Modal targets this exact visit
                 const updatedItem = queueItems.find(it =>
@@ -1125,12 +1089,7 @@ document.addEventListener('DOMContentLoaded', () => {
             visitStatus: 'Completed'
         });
 
-        const snap = C.getCachedSnapshot();
-        allPatientsList = snap.patients || allPatientsList;
-        queueItems = buildQueueItems(allPatientsList);
-        populateDoctorFilterDropdown(queueItems);
-        updateCounters(queueItems);
-        renderQueueList();
+        refreshQueueFromCache();
 
         showToast(
             'Moved to Completed ✅',
@@ -1160,12 +1119,7 @@ document.addEventListener('DOMContentLoaded', () => {
             visitStatus: 'Removed'
         });
 
-        const snap = C.getCachedSnapshot();
-        allPatientsList = snap.patients || allPatientsList;
-        queueItems = buildQueueItems(allPatientsList);
-        populateDoctorFilterDropdown(queueItems);
-        updateCounters(queueItems);
-        renderQueueList();
+        refreshQueueFromCache();
 
         showToast(
             'Removed from Doctor Page 🗑️',
@@ -1204,12 +1158,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     chiefComplaint: complaint
                 });
 
-                const snap = C.getCachedSnapshot();
-                allPatientsList = snap.patients || allPatientsList;
-                queueItems = buildQueueItems(allPatientsList);
-                populateDoctorFilterDropdown(queueItems);
-                updateCounters(queueItems);
-                renderQueueList();
+                refreshQueueFromCache();
 
                 if (docSumMed) docSumMed.textContent = medHistoryVal || 'None reported';
                 if (docSumComplaint) docSumComplaint.textContent = complaint || 'None recorded';
@@ -1238,8 +1187,13 @@ document.addEventListener('DOMContentLoaded', () => {
         docModalMarkCompletedBtn.addEventListener('click', async () => {
             if (!activeEntry) return;
             docModalMarkCompletedBtn.disabled = true;
-            await markEntryCompleted(activeEntry);
-            closeDoctorViewModal();
+            try {
+                await markEntryCompleted(activeEntry);
+                closeDoctorViewModal();
+            } catch (err) {
+                docModalMarkCompletedBtn.disabled = false;
+                showToast('Could Not Update', 'Please try again.', 'error');
+            }
         });
     }
 

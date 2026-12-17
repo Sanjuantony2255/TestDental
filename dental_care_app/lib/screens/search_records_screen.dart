@@ -13,7 +13,7 @@ import 'advance_balance_screen.dart';
 
 class SearchRecordsScreen extends StatefulWidget {
   final StorageService storage;
-  final Function(String name, String phone)? onBookAppointment;
+  final Function(Patient patient)? onBookAppointment;
   final Function(Patient patient)? onSelectPatientForRevisit;
 
   const SearchRecordsScreen({
@@ -139,8 +139,8 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
       if (pharm <= 0 && matchedVisit.pharmacyCharge > 0) {
         pharm = matchedVisit.pharmacyCharge;
       }
-      if (treatment.isEmpty && matchedVisit.notes.isNotEmpty) {
-        treatment = matchedVisit.notes;
+      if (treatment.isEmpty && matchedVisit.treatmentText.isNotEmpty) {
+        treatment = matchedVisit.treatmentText;
       }
       if (tCharge <= 0 && matchedVisit.treatmentCharge > 0) {
         tCharge = matchedVisit.treatmentCharge;
@@ -170,9 +170,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
     }
 
     if (treatment.isEmpty && (tCharge > 0 || inv.totalAmount > otherKnown)) {
-      treatment = (matchedVisit != null && matchedVisit.notes.isNotEmpty)
-          ? matchedVisit.notes
-          : (p.diseaseHistory.isNotEmpty ? p.diseaseHistory : 'Dental Treatment & Procedure');
+      treatment = 'Dental Treatment & Procedure';
     }
 
     final tNos = inv.treatmentNos > 0 ? inv.treatmentNos : 1;
@@ -247,7 +245,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
         return dateSame && amtSame;
       });
       if (!alreadyInList && (v.amount > 0 || validVId)) {
-        final synInv = _findOrCreateInvoiceForVisit(p, v, fallbackIndex: vIdx + 1);
+        final synInv = _findOrCreateInvoiceForVisit(p, v);
         list.add(synInv);
       }
     }
@@ -261,7 +259,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
     return list;
   }
 
-  Invoice _findOrCreateInvoiceForVisit(Patient p, VisitRecord v, {int fallbackIndex = 1}) {
+  Invoice _findOrCreateInvoiceForVisit(Patient p, VisitRecord v) {
     if (!_isPlaceholderInvId(v.invoiceId)) {
       final cleanVId = InvoiceReceiptDialog.cleanBillNo(v.invoiceId).toLowerCase();
       final found = widget.storage.invoices.where((i) {
@@ -286,7 +284,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
       return widget.storage.resolveInvoiceWithStoredData(_enrichInvoiceWithPatient(match.first, p), patient: p);
     }
 
-    final treatmentText = v.notes.isNotEmpty ? v.notes : (p.diseaseHistory.isNotEmpty ? p.diseaseHistory : 'Dental Treatment & Procedure');
+    final treatmentText = v.treatmentText.isNotEmpty ? v.treatmentText : 'Dental Treatment & Procedure';
     final vConsult = v.consultationCharge;
     final vXray = v.xrayCharge;
     final vPharm = v.pharmacyCharge;
@@ -298,7 +296,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
     return widget.storage.resolveInvoiceWithStoredData(Invoice(
       id: !_isPlaceholderInvId(v.invoiceId)
           ? v.invoiceId
-          : 'INV-${v.date.replaceAll('/', '').replaceAll('-', '')}-${((p.name.hashCode.abs() + fallbackIndex) % 900) + 100}',
+          : StorageService.unnumberedInvoiceId(p, v),
       patientName: p.name,
       phone: p.phone,
       doctor: v.doctor.isNotEmpty ? v.doctor : p.doctor,
@@ -467,7 +465,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            'Date: ${inv.date} • Dr. ${inv.doctor}',
+                            'Date: ${inv.date} • ${inv.doctor}',
                             style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                           ),
                           if (inv.treatment.isNotEmpty) ...[
@@ -657,7 +655,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
                       onPressed: () {
                         Navigator.pop(ctx);
                         if (widget.onBookAppointment != null) {
-                          widget.onBookAppointment!(patient.name, patient.phone);
+                          widget.onBookAppointment!(patient);
                         }
                       },
                       icon: const Icon(Icons.calendar_today, size: 15),
@@ -685,9 +683,16 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
                     _metaRow('Attending Doctor', patient.doctor),
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                    _metaRow('Medical Conditions', patient.medicalHistory),
+                    _metaRow(
+                      'Medical Conditions',
+                      patient.medicalHistory.isNotEmpty ? patient.medicalHistory : 'None',
+                    ),
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                    _metaRow('Drug Allergies', patient.drugAllergies, isAlert: patient.drugAllergies.toLowerCase() != 'none'),
+                    _metaRow(
+                      'Drug Allergies',
+                      patient.drugAllergies.isNotEmpty ? patient.drugAllergies : 'None',
+                      isAlert: ApiService.hasMedicalText(patient.drugAllergies),
+                    ),
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
                     _metaRow('Dental Complaint', patient.diseaseHistory),
                     if (patient.address.isNotEmpty) ...[
@@ -839,7 +844,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Date: ${inv.date} • Dr. ${inv.doctor} • Paid (${inv.paymentMode})',
+                              'Date: ${inv.date} • ${inv.doctor} • ${inv.balanceRemaining > 0 ? 'Balance due' : 'Paid'} (${inv.paymentMode})',
                               style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                             ),
                             if (inv.treatment.isNotEmpty) ...[
@@ -1167,7 +1172,8 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
               p.phone.contains(query) ||
               (qDigits.length >= 3 && pDigits.contains(qDigits)) ||
               ApiService.matchesOpQuery(p.opNumber, query) ||
-              p.visits.any((v) => ApiService.matchesOpQuery(v.invoiceId, query)) ||
+              p.visits.any((v) =>
+                  ApiService.matchesOpQuery(v.invoiceId, query) || v.treatment.toLowerCase().contains(query)) ||
               p.doctor.toLowerCase().contains(query) ||
               p.diseaseHistory.toLowerCase().contains(query) ||
               p.medicalHistory.toLowerCase().contains(query) ||
@@ -1186,6 +1192,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
               (qDigits.length >= 3 && invDigits.contains(qDigits)) ||
               inv.doctor.toLowerCase().contains(query) ||
               inv.paymentMode.toLowerCase().contains(query) ||
+              inv.treatment.toLowerCase().contains(query) ||
               inv.notes.toLowerCase().contains(query);
 
           if (directMatch) return true;
@@ -1627,7 +1634,7 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
                   ],
                 ),
               ),
-              if (p.drugAllergies.toLowerCase() != 'none') ...[
+              if (ApiService.hasMedicalText(p.drugAllergies)) ...[
                 const SizedBox(height: 6),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1656,29 +1663,20 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
                     children: [
                       Expanded(
                         child: ElevatedButton.icon(
-                          onPressed: () {
-                            if (patientInvoices.length == 1) {
-                              _openInvoice(patientInvoices.first);
-                            } else if (patientInvoices.length > 1) {
-                              _showInvoiceSelectorSheet(p, patientInvoices);
-                            } else if (p.visits.length == 1) {
-                              _openInvoice(_findOrCreateInvoiceForVisit(p, p.visits.first));
-                            } else if (p.visits.length > 1) {
-                              final visitInvs = p.visits.asMap().entries.map((e) => _findOrCreateInvoiceForVisit(p, e.value, fallbackIndex: e.key + 1)).toList();
-                              visitInvs.sort((a, b) {
-                                final dCmp = b.date.compareTo(a.date);
-                                return dCmp != 0 ? dCmp : b.id.compareTo(a.id);
-                              });
-                              _showInvoiceSelectorSheet(p, visitInvs);
-                            } else {
-                              _showPatientDetails(p);
-                            }
-                          },
+                          onPressed: patientInvoices.isEmpty
+                              ? null
+                              : () {
+                                  if (patientInvoices.length == 1) {
+                                    _openInvoice(patientInvoices.first);
+                                  } else {
+                                    _showInvoiceSelectorSheet(p, patientInvoices);
+                                  }
+                                },
                           icon: const Icon(Icons.receipt_long, size: 14),
                           label: Text(
                             patientInvoices.length > 1
                                 ? 'Show Invoices (${patientInvoices.length})'
-                                : 'Show Invoice',
+                                : (patientInvoices.isEmpty ? 'Not Billed Yet' : 'Show Invoice'),
                           ),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppTheme.primaryTeal,
@@ -1728,41 +1726,46 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      inv.id,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
-                        color: Color(0xFF0F172A),
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        inv.id,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: Color(0xFF0F172A),
+                        ),
                       ),
                     ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: isPending ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      inv.paymentMode.toUpperCase(),
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: isPending ? const Color(0xFF92400E) : const Color(0xFF166534),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: isPending ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        inv.paymentMode.toUpperCase(),
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: isPending ? const Color(0xFF92400E) : const Color(0xFF166534),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 10),
               Row(
@@ -1893,10 +1896,13 @@ class _SearchRecordsScreenState extends State<SearchRecordsScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    apt.patientName,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                  Expanded(
+                    child: Text(
+                      apt.patientName,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(

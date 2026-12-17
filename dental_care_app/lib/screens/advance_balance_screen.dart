@@ -74,7 +74,7 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
         final vInv = Invoice(
           id: !isPlaceholder(v.invoiceId)
               ? v.invoiceId
-              : 'INV-${v.date.replaceAll('-', '').replaceAll('/', '')}-${v.hashCode.abs() % 900 + 100}',
+              : StorageService.unnumberedInvoiceId(p, v),
           patientName: p.name,
           phone: p.phone,
           doctor: v.doctor.isNotEmpty ? v.doctor : p.doctor,
@@ -85,7 +85,7 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
           xrayCharge: v.xrayCharge,
           pharmacyCharge: v.pharmacyCharge,
           treatmentCharge: v.treatmentCharge,
-          treatment: v.treatment.isNotEmpty ? v.treatment : v.notes,
+          treatment: v.treatmentText,
           treatmentNos: v.treatmentNos,
           treatmentRate: v.treatmentRate,
           customCharges: v.customCharges,
@@ -124,7 +124,7 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
     const modes = ['Cash', 'UPI / Online', 'Card', 'Bank Transfer'];
     String selectedMode = modes.firstWhere(
       (m) => m.toLowerCase() == inv.paymentMode.trim().toLowerCase() ||
-          (inv.paymentMode.toLowerCase().contains('upi') && m.startsWith('UPI')),
+          (Invoice.paymentGroup(inv.paymentMode) == 'UPI' && m.startsWith('UPI')),
       orElse: () => 'Cash',
     );
     bool openRegenerated = true;
@@ -275,7 +275,7 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
                   onPressed: saving
                       ? null
                       : () async {
-                          final rawVal = double.tryParse(amountCtrl.text.trim());
+                          final rawVal = double.tryParse(amountCtrl.text.replaceAll(RegExp(r'[,₹\s]'), ''));
                           if (rawVal == null || rawVal <= 0) {
                             setDialogState(() => errorText = 'Enter a valid paid amount (> 0)');
                             return;
@@ -314,7 +314,8 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
                             notes: inv.notes,
                           );
 
-                          await widget.storage.saveInvoice(updatedInv, visitStatus: 'Completed');
+                          final synced = await widget.storage.saveInvoiceAndSync(updatedInv, visitStatus: 'Completed');
+                          final syncNote = synced ? '' : ' Saved on this phone; it will sync when online.';
                           if (!ctx.mounted) return;
                           Navigator.of(ctx).pop();
                           if (!mounted) return;
@@ -322,8 +323,8 @@ class _AdvanceBalanceScreenState extends State<AdvanceBalanceScreen> {
                             SnackBar(
                               content: Text(
                                 newBalance <= 0
-                                    ? 'Balance settled (${currency.format(paidAmt)} via $selectedMode). Accounts updated.'
-                                    : 'Paid ${currency.format(paidAmt)} via $selectedMode. Remaining: ${currency.format(newBalance)}',
+                                    ? 'Balance settled (${currency.format(paidAmt)} via $selectedMode). Accounts updated.$syncNote'
+                                    : 'Paid ${currency.format(paidAmt)} via $selectedMode. Remaining: ${currency.format(newBalance)}.$syncNote',
                               ),
                               backgroundColor: const Color(0xFF15803D),
                               action: SnackBarAction(

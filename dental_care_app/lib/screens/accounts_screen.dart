@@ -225,16 +225,6 @@ class _AccountsScreenState extends State<AccountsScreen> {
                                       );
                                     }
                                     setState(() {});
-                                  } else {
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Access Denied: Incorrect admin password'),
-                                          backgroundColor: Color(0xFFDC2626),
-                                          duration: Duration(seconds: 2),
-                                        ),
-                                      );
-                                    }
                                   }
                                 },
                               ),
@@ -265,6 +255,9 @@ class _AccountsScreenState extends State<AccountsScreen> {
         final consultationTotal = summary['consultationTotal'] as double;
         final xrayTotal = summary['xrayTotal'] as double;
         final pharmacyTotal = summary['pharmacyTotal'] as double;
+        final treatmentTotal = summary['treatmentTotal'] as double;
+        final otherTotal = summary['otherTotal'] as double;
+        final otherPaymentTotal = summary['otherPaymentTotal'] as double;
 
         final cashTotal = summary['cashTotal'] as double;
         final upiTotal = summary['upiTotal'] as double;
@@ -294,7 +287,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   crossAxisCount: 2,
                   crossAxisSpacing: 12,
                   mainAxisSpacing: 12,
-                  childAspectRatio: 1.25,
+                  childAspectRatio: MediaQuery.sizeOf(context).width < 375 ? 1.0 : 1.25,
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   children: [
@@ -335,34 +328,40 @@ class _AccountsScreenState extends State<AccountsScreen> {
                 const SizedBox(height: 20),
 
                 // Period Filter Selector
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Analysis Breakdown',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      const Text(
+                        'Analysis Breakdown',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
                       ),
-                      child: DropdownButton<String>(
-                        value: _selectedPeriod,
-                        underline: const SizedBox(),
-                        icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-                        items: const [
-                          DropdownMenuItem(value: 'today', child: Text("Today's View")),
-                          DropdownMenuItem(value: 'week', child: Text('Past 7 Days')),
-                          DropdownMenuItem(value: 'month', child: Text('This Month')),
-                          DropdownMenuItem(value: 'all', child: Text('Lifetime View')),
-                        ],
-                        onChanged: (v) => setState(() => _selectedPeriod = v ?? 'all'),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFCBD5E1)),
+                        ),
+                        child: DropdownButton<String>(
+                          value: _selectedPeriod,
+                          underline: const SizedBox(),
+                          icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                          items: const [
+                            DropdownMenuItem(value: 'today', child: Text("Today's View")),
+                            DropdownMenuItem(value: 'week', child: Text('This Week')),
+                            DropdownMenuItem(value: 'month', child: Text('This Month')),
+                            DropdownMenuItem(value: 'all', child: Text('Lifetime View')),
+                          ],
+                          onChanged: (v) => setState(() => _selectedPeriod = v ?? 'all'),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 12),
 
@@ -373,20 +372,33 @@ class _AccountsScreenState extends State<AccountsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text(
-                              'Revenue by Clinical Category',
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF1E293B)),
-                            ),
-                            Text(
-                              currency.format(filteredRevenue),
-                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppTheme.primaryTeal),
-                            ),
-                          ],
+                        SizedBox(
+                          width: double.infinity,
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              const Text(
+                                'Revenue by Clinical Category',
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF1E293B)),
+                              ),
+                              Text(
+                                currency.format(filteredRevenue),
+                                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppTheme.primaryTeal),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 16),
+                        _categoryBar(
+                          '🦷 Dental Treatments',
+                          currency.format(treatmentTotal),
+                          filteredRevenue > 0 ? (treatmentTotal / filteredRevenue) : 0.0,
+                          const Color(0xFF7C3AED),
+                        ),
+                        const SizedBox(height: 14),
                         _categoryBar(
                           '🩺 Doctor Consultation',
                           currency.format(consultationTotal),
@@ -406,6 +418,13 @@ class _AccountsScreenState extends State<AccountsScreen> {
                           currency.format(pharmacyTotal),
                           pharmacyPct,
                           const Color(0xFFF59E0B),
+                        ),
+                        const SizedBox(height: 14),
+                        _categoryBar(
+                          '➕ Additional Charges',
+                          currency.format(otherTotal),
+                          filteredRevenue > 0 ? (otherTotal / filteredRevenue) : 0.0,
+                          const Color(0xFF64748B),
                         ),
                       ],
                     ),
@@ -440,6 +459,16 @@ class _AccountsScreenState extends State<AccountsScreen> {
                             Expanded(child: _paymentChip('Pending', currency.format(pendingTotal), const Color(0xFFEF4444))),
                           ],
                         ),
+                        if (otherPaymentTotal > 0) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _paymentChip('Other', currency.format(otherPaymentTotal), const Color(0xFF64748B)),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -447,18 +476,24 @@ class _AccountsScreenState extends State<AccountsScreen> {
                 const SizedBox(height: 20),
 
                 // Transactions Audit Ledger
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Transactions Audit Ledger',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                    ),
-                    Text(
-                      '${invoices.length} entries',
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                    ),
-                  ],
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      const Text(
+                        'Transactions Audit Ledger',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                      ),
+                      Text(
+                        '${invoices.length} entries',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 10),
 
@@ -643,15 +678,21 @@ class _AccountsScreenState extends State<AccountsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(title, style: const TextStyle(fontSize: 13, color: Color(0xFF334155))),
-            Text(
-              '$amount (${(ratio * 100).toStringAsFixed(1)}%)',
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
-            ),
-          ],
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Text(title, style: const TextStyle(fontSize: 13, color: Color(0xFF334155))),
+              Text(
+                '$amount (${(ratio * 100).toStringAsFixed(1)}%)',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 6),
         ClipRRect(

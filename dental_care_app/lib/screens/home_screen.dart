@@ -26,6 +26,17 @@ class _HomeScreenState extends State<HomeScreen> {
   int _currentIndex = 0;
   Patient? _selectedPatientForRevisit;
 
+  Patient? _bookFor;
+
+  /// Opens a tab. A patient handed over from another page is used once, not again on the next visit to the tab.
+  void _openTab(int index) {
+    setState(() {
+      if (index != 0 || _currentIndex != 0) _selectedPatientForRevisit = null;
+      if (index != 2 || _currentIndex != 2) _bookFor = null;
+      _currentIndex = index;
+    });
+  }
+
   void _onRevisitPatient(Patient patient) {
     setState(() {
       _selectedPatientForRevisit = patient;
@@ -33,8 +44,11 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  void _onBookAppointmentFromPatient(String name, String phone) {
-    setState(() => _currentIndex = 2);
+  void _onBookAppointmentFromPatient(Patient patient) {
+    setState(() {
+      _bookFor = patient;
+      _currentIndex = 2;
+    });
   }
 
   void _handleSyncGoogleSheet(BuildContext context) async {
@@ -63,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
         content: Text(
           success
               ? '✓ Synced with GitHub Cloud & Google Sheet! (${widget.storage.patients.length} patients, ${widget.storage.appointments.length} appointments, ${widget.storage.invoices.length} invoices)'
-              : 'Sync complete (using cached offline records)',
+              : 'Could not reach the Google Sheet. Showing the records saved on this phone.',
         ),
         backgroundColor: success ? AppTheme.primaryTeal : const Color(0xFF64748B),
         duration: const Duration(seconds: 3),
@@ -90,16 +104,6 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       setState(() {});
       onSuccess?.call();
-    } else {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Access Denied: Incorrect admin password'),
-            backgroundColor: Color(0xFFDC2626),
-            duration: Duration(seconds: 2),
-          ),
-        );
-      }
     }
   }
 
@@ -253,7 +257,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 10),
                 TextButton(
-                  onPressed: () => setState(() => _currentIndex = 0),
+                  onPressed: () => _openTab(0),
                   child: const Text('Return to Patient Registration'),
                 ),
               ],
@@ -280,8 +284,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 : null,
             storage: widget.storage,
             initialPatient: _selectedPatientForRevisit,
-            onNavigateToAppointments: () => setState(() => _currentIndex = 2),
-            onNavigateToDoctor: () => setState(() => _currentIndex = 1),
+            onNavigateToAppointments: () => _openTab(2),
+            onNavigateToDoctor: () => _openTab(1),
           ),
           canAccessDoctor
               ? DoctorScreen(storage: widget.storage)
@@ -291,7 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       'Enter as All Doctors (no password required) to treat patients and generate invoices, or unlock Dr. Jeswin with admin password.',
                   allowDoctorsWithoutPassword: true,
                 ),
-          AppointmentsScreen(storage: widget.storage),
+          AppointmentsScreen(storage: widget.storage, bookFor: _bookFor),
           PatientsScreen(
             storage: widget.storage,
             onBookAppointment: _onBookAppointmentFromPatient,
@@ -305,11 +309,21 @@ class _HomeScreenState extends State<HomeScreen> {
           AccountsScreen(storage: widget.storage),
         ];
 
+        // Phones have no room for the logo and the long status badge beside the clinic name.
+        final isCompact = MediaQuery.sizeOf(context).width < 480;
+        final syncOk = widget.storage.lastSyncOk;
+        final (syncLabel, syncColor) = switch (syncOk) {
+          true => ('Live', const Color(0xFF16A34A)),
+          false => ('Offline', const Color(0xFFDC2626)),
+          null => ('Syncing', const Color(0xFFD97706)),
+        };
+
         return Scaffold(
           appBar: AppBar(
+            titleSpacing: isCompact ? 0 : null,
             title: Row(
               children: [
-                Container(
+                if (!isCompact) Container(
                   padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
                     color: AppTheme.primarySubtle,
@@ -317,7 +331,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   child: const Icon(Icons.local_hospital_rounded, color: AppTheme.primaryTeal, size: 20),
                 ),
-                const SizedBox(width: 10),
+                if (!isCompact) const SizedBox(width: 10),
                 const Flexible(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -347,7 +361,7 @@ class _HomeScreenState extends State<HomeScreen> {
               GestureDetector(
                 onTap: () => _showRoleSwitchDialog(context),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: EdgeInsets.symmetric(horizontal: isCompact ? 6 : 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: isAdmin
                         ? const Color(0xFFEFF6FF)
@@ -365,7 +379,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       Text(isAdmin ? '👑' : (isDoctor ? '🩺' : '👤'), style: const TextStyle(fontSize: 12)),
                       const SizedBox(width: 4),
                       Text(
-                        isAdmin ? 'Dr. Jeswin' : (isDoctor ? 'All Doctors' : 'Staff'),
+                        isAdmin ? 'Dr. Jeswin' : (isDoctor ? (isCompact ? 'Doctors' : 'All Doctors') : 'Staff'),
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
@@ -378,8 +392,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              if (!isCompact) const SizedBox(width: 6),
               IconButton(
+                visualDensity: isCompact ? VisualDensity.compact : null,
                 icon: const Icon(Icons.account_balance_wallet_outlined, color: AppTheme.primaryTeal),
                 tooltip: 'Advance & Balance Details',
                 onPressed: () {
@@ -390,17 +405,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 },
               ),
               IconButton(
+                visualDensity: isCompact ? VisualDensity.compact : null,
                 icon: const Icon(Icons.sync_rounded, color: AppTheme.primaryTeal),
                 tooltip: 'Sync with GitHub Cloud & Google Sheet',
                 onPressed: () => _handleSyncGoogleSheet(context),
               ),
               Container(
-                margin: const EdgeInsets.only(right: 14),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                margin: EdgeInsets.only(right: isCompact ? 10 : 14),
+                padding: EdgeInsets.symmetric(horizontal: isCompact ? 5 : 8, vertical: isCompact ? 5 : 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFDCFCE7),
+                  color: syncColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFFBBF7D0)),
+                  border: Border.all(color: syncColor.withValues(alpha: 0.35)),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -408,16 +424,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(
                       width: 7,
                       height: 7,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF16A34A),
+                      decoration: BoxDecoration(
+                        color: syncColor,
                         shape: BoxShape.circle,
                       ),
                     ),
-                    const SizedBox(width: 5),
-                    const Text(
-                      'Live',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF166534)),
-                    ),
+                    if (!isCompact || syncOk == false) ...[
+                      const SizedBox(width: 5),
+                      Text(
+                        syncLabel,
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: syncColor),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -741,7 +759,7 @@ class _HomeScreenState extends State<HomeScreen> {
           body: screens[_currentIndex],
           bottomNavigationBar: NavigationBar(
             selectedIndex: _currentIndex,
-            onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
+            onDestinationSelected: _openTab,
             backgroundColor: Colors.white,
             elevation: 4,
             indicatorColor: AppTheme.primarySubtle,
@@ -774,7 +792,7 @@ class _HomeScreenState extends State<HomeScreen> {
               NavigationDestination(
                 icon: Icon(isAdmin ? Icons.bar_chart_outlined : Icons.lock_outline),
                 selectedIcon: Icon(isAdmin ? Icons.bar_chart : Icons.lock, color: AppTheme.primaryDark),
-                label: isAdmin ? 'Accounts' : 'Accounts 🔒',
+                label: 'Accounts',
               ),
             ],
           ),
@@ -800,7 +818,7 @@ class _HomeScreenState extends State<HomeScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
       onTap: () {
-        setState(() => _currentIndex = index);
+        _openTab(index);
         Navigator.pop(context);
       },
     );

@@ -14,7 +14,7 @@ import 'advance_balance_screen.dart';
 
 class PatientsScreen extends StatefulWidget {
   final StorageService storage;
-  final Function(String name, String phone)? onBookAppointment;
+  final Function(Patient patient)? onBookAppointment;
   final Function(Patient patient)? onSelectPatientForRevisit;
 
   const PatientsScreen({
@@ -129,8 +129,8 @@ class _PatientsScreenState extends State<PatientsScreen> {
       if (pharm <= 0 && matchedVisit.pharmacyCharge > 0) {
         pharm = matchedVisit.pharmacyCharge;
       }
-      if (treatment.isEmpty && matchedVisit.notes.isNotEmpty) {
-        treatment = matchedVisit.notes;
+      if (treatment.isEmpty && matchedVisit.treatmentText.isNotEmpty) {
+        treatment = matchedVisit.treatmentText;
       }
       if (tCharge <= 0 && matchedVisit.treatmentCharge > 0) {
         tCharge = matchedVisit.treatmentCharge;
@@ -160,9 +160,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
     }
 
     if (treatment.isEmpty && (tCharge > 0 || inv.totalAmount > otherKnown)) {
-      treatment = (matchedVisit != null && matchedVisit.notes.isNotEmpty)
-          ? matchedVisit.notes
-          : (p.diseaseHistory.isNotEmpty ? p.diseaseHistory : 'Dental Treatment & Procedure');
+      treatment = 'Dental Treatment & Procedure';
     }
 
     final tNos = inv.treatmentNos > 0 ? inv.treatmentNos : 1;
@@ -262,7 +260,6 @@ class _PatientsScreenState extends State<PatientsScreen> {
         final synInv = _findOrCreateInvoiceForVisit(
           p,
           v.amount > 0 ? v : v.copyWith(amount: vEffectiveAmt),
-          fallbackIndex: vIdx + 1,
         );
         if (synInv.totalAmount > 0) {
           list.add(synInv);
@@ -279,7 +276,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
     return list;
   }
 
-  Invoice _findOrCreateInvoiceForVisit(Patient p, VisitRecord v, {int fallbackIndex = 1}) {
+  Invoice _findOrCreateInvoiceForVisit(Patient p, VisitRecord v) {
     if (!_isPlaceholderInvId(v.invoiceId)) {
       final cleanVId = InvoiceReceiptDialog.cleanBillNo(v.invoiceId).toLowerCase();
       final found = widget.storage.invoices.where((i) {
@@ -304,7 +301,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
       return widget.storage.resolveInvoiceWithStoredData(_enrichInvoiceWithPatient(match.first, p), patient: p);
     }
 
-    final treatmentText = v.notes.isNotEmpty ? v.notes : (p.diseaseHistory.isNotEmpty ? p.diseaseHistory : 'Dental Treatment & Procedure');
+    final treatmentText = v.treatmentText.isNotEmpty ? v.treatmentText : 'Dental Treatment & Procedure';
     final vConsult = v.consultationCharge;
     final vXray = v.xrayCharge;
     final vPharm = v.pharmacyCharge;
@@ -316,7 +313,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
     return widget.storage.resolveInvoiceWithStoredData(Invoice(
       id: !_isPlaceholderInvId(v.invoiceId)
           ? v.invoiceId
-          : 'INV-${v.date.replaceAll('/', '').replaceAll('-', '')}-${((p.name.hashCode.abs() + fallbackIndex) % 900) + 100}',
+          : StorageService.unnumberedInvoiceId(p, v),
       patientName: p.name,
       phone: p.phone,
       doctor: v.doctor.isNotEmpty ? v.doctor : p.doctor,
@@ -490,7 +487,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            'Date: ${inv.date} • Dr. ${inv.doctor}',
+                            'Date: ${inv.date} • ${inv.doctor}',
                             style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                           ),
                           if (inv.treatment.isNotEmpty) ...[
@@ -680,7 +677,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
                       onPressed: () {
                         Navigator.pop(ctx);
                         if (widget.onBookAppointment != null) {
-                          widget.onBookAppointment!(patient.name, patient.phone);
+                          widget.onBookAppointment!(patient);
                         }
                       },
                       icon: const Icon(Icons.calendar_today, size: 15),
@@ -708,9 +705,16 @@ class _PatientsScreenState extends State<PatientsScreen> {
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
                     _metaRow('Attending Doctor', patient.doctor),
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                    _metaRow('Medical Conditions', patient.medicalHistory),
+                    _metaRow(
+                      'Medical Conditions',
+                      patient.medicalHistory.isNotEmpty ? patient.medicalHistory : 'None',
+                    ),
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
-                    _metaRow('Drug Allergies', patient.drugAllergies, isAlert: patient.drugAllergies.toLowerCase() != 'none'),
+                    _metaRow(
+                      'Drug Allergies',
+                      patient.drugAllergies.isNotEmpty ? patient.drugAllergies : 'None',
+                      isAlert: ApiService.hasMedicalText(patient.drugAllergies),
+                    ),
                     const Divider(height: 16, color: Color(0xFFE2E8F0)),
                     _metaRow('Dental Complaint', patient.diseaseHistory),
                     if (patient.address.isNotEmpty) ...[
@@ -883,7 +887,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Date: ${inv.date} • Dr. ${inv.doctor} • Paid (${inv.paymentMode})',
+                              'Date: ${inv.date} • ${inv.doctor} • ${inv.balanceRemaining > 0 ? 'Balance due' : 'Paid'} (${inv.paymentMode})',
                               style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                             ),
                             if (inv.treatment.isNotEmpty) ...[
@@ -1208,7 +1212,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
                     ],
                   ),
                   const Text(
-                    'Paste CSV or JSON rows (OP Number, Full Name, Phone, Address, Age, Gender, Doctor) or fetch a CSV link.',
+                    'Paste CSV or JSON rows (OP Number, Full Name, Phone, Address, Age, Gender, Doctor, Medical History, Drug Allergies, Chief Complaint) or fetch a CSV link.',
                     style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                   ),
                   const SizedBox(height: 10),
@@ -1268,9 +1272,9 @@ class _PatientsScreenState extends State<PatientsScreen> {
                       OutlinedButton.icon(
                         onPressed: () {
                           textCtrl.text =
-                              'OP Number,Full Name,Phone,Address,Age,Gender,Doctor Consulted\n'
-                              'OP-2612-101,Asha Nair,9876501234,"Thrissur, Kerala",32,Female,Dr. Jeswin Jose BDS\n'
-                              ',Rahul Menon,9847001122,"Valakkavu, Thrissur",40,Male,Dr. Jeswin Jose BDS';
+                              'OP Number,Full Name,Phone,Address,Age,Gender,Doctor Consulted,Medical History,Drug Allergies,Chief Complaint\n'
+                              'OP-2612-101,Asha Nair,9876501234,"Thrissur, Kerala",32,Female,Dr. Jeswin Jose BDS,Diabetes,Penicillin,Tooth pain\n'
+                              ',Rahul Menon,9847001122,"Valakkavu, Thrissur",40,Male,Dr. Jeswin Jose BDS,,,';
                           refreshPreview();
                         },
                         icon: const Icon(Icons.description_outlined, size: 15),
@@ -1620,7 +1624,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
                                                     final visitInvs = billedVisits
                                                         .asMap()
                                                         .entries
-                                                        .map((e) => _findOrCreateInvoiceForVisit(p, e.value, fallbackIndex: e.key + 1))
+                                                        .map((e) => _findOrCreateInvoiceForVisit(p, e.value))
                                                         .toList();
                                                     visitInvs.sort((a, b) {
                                                       final dCmp = b.date.compareTo(a.date);

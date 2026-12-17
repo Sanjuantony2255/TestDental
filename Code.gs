@@ -143,6 +143,7 @@ function sendAppointmentNotificationEmail(apt, isReschedule) {
     if (endM >= 60) { endH = (endH + 1) % 24; endM -= 60; }
     var pad = function(n) { return ('0' + n).slice(-2); };
     var endDT = calDate + 'T' + pad(endH) + pad(endM) + '00';
+    var esc = escapeHtmlText;
 
     var calLink = "https://calendar.google.com/calendar/render?action=TEMPLATE&text=" +
       encodeURIComponent("Dental Appointment: " + pName + (doc ? " (" + doc + ")" : "")) +
@@ -158,13 +159,13 @@ function sendAppointmentNotificationEmail(apt, isReschedule) {
       '</div>' +
       '<div style="padding: 20px; background: #ffffff;">' +
         '<table style="width: 100%; border-collapse: collapse; font-size: 14px;">' +
-          '<tr><td style="padding: 6px 0; color: #64748b; width: 130px;"><strong>Patient:</strong></td><td style="padding: 6px 0; color: #1e293b; font-weight: bold;">' + pName + '</td></tr>' +
-          '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Phone:</strong></td><td style="padding: 6px 0; color: #0d9488; font-weight: bold;"><a href="tel:' + pPhone + '">' + pPhone + '</a></td></tr>' +
+          '<tr><td style="padding: 6px 0; color: #64748b; width: 130px;"><strong>Patient:</strong></td><td style="padding: 6px 0; color: #1e293b; font-weight: bold;">' + esc(pName) + '</td></tr>' +
+          '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Phone:</strong></td><td style="padding: 6px 0; color: #0d9488; font-weight: bold;"><a href="tel:' + esc(pPhone) + '">' + esc(pPhone) + '</a></td></tr>' +
           '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Date:</strong></td><td style="padding: 6px 0; color: #1e293b; font-weight: bold;">' + pDate + '</td></tr>' +
           '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Time:</strong></td><td style="padding: 6px 0; color: #1e293b; font-weight: bold;">' + pTime + '</td></tr>' +
-          '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Doctor:</strong></td><td style="padding: 6px 0; color: #1e293b;">' + doc + '</td></tr>' +
-          '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Treatment:</strong></td><td style="padding: 6px 0; color: #1e293b;">' + reason + '</td></tr>' +
-          (notes ? ('<tr><td style="padding: 6px 0; color: #64748b;"><strong>Notes:</strong></td><td style="padding: 6px 0; color: #1e293b;">' + notes + '</td></tr>') : '') +
+          '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Doctor:</strong></td><td style="padding: 6px 0; color: #1e293b;">' + esc(doc) + '</td></tr>' +
+          '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Treatment:</strong></td><td style="padding: 6px 0; color: #1e293b;">' + esc(reason) + '</td></tr>' +
+          (notes ? ('<tr><td style="padding: 6px 0; color: #64748b;"><strong>Notes:</strong></td><td style="padding: 6px 0; color: #1e293b;">' + esc(notes) + '</td></tr>') : '') +
           '<tr><td style="padding: 6px 0; color: #64748b;"><strong>Appointment ID:</strong></td><td style="padding: 6px 0; color: #64748b;">' + aptId + '</td></tr>' +
         '</table>' +
         '<div style="text-align: center; margin-top: 20px; padding-top: 16px; border-top: 1px solid #f1f5f9;">' +
@@ -572,7 +573,7 @@ function appendVisitRowMapped(sheet, data, headers) {
     else if (h.indexOf('treatment charge') !== -1 || h.indexOf('procedure charge') !== -1) val = (parseFloat(data.treatmentCharge) || 0).toFixed(2);
     else if (h.indexOf('treatment nos') !== -1 || h.indexOf('nos') !== -1) val = (data.treatmentNos || data.nos || 1).toString();
     else if (h.indexOf('treatment rate') !== -1 || h.indexOf('rate') !== -1) val = (parseFloat(data.treatmentRate || data.rate) || parseFloat(data.treatmentCharge) || 0).toFixed(2);
-    else if (h.indexOf('treatment') !== -1 || h.indexOf('procedure') !== -1) val = data.treatment || data.diseaseHistory || '';
+    else if (h.indexOf('treatment') !== -1 || h.indexOf('procedure') !== -1) val = data.treatment || (parseFloat(data.totalAmount) > 0 ? data.diseaseHistory : '') || ''; // an unbilled complaint is not a treatment
     else if (h.indexOf('consult') !== -1) val = (parseFloat(data.consultationCharge) || 0).toFixed(2);
     else if (h.indexOf('xray') !== -1 || h.indexOf('x-ray') !== -1) val = (parseFloat(data.xrayCharge) || 0).toFixed(2);
     else if (h.indexOf('pharm') !== -1 || h.indexOf('medicin') !== -1) val = (parseFloat(data.pharmacyCharge) || 0).toFixed(2);
@@ -900,6 +901,9 @@ function doPost(e) {
  * Handle Patient Registration and Revisit
  */
 function handlePatientRegistration(ss, data) {
+  if (!(data.fullName || data.name || data.patientName || data.phone || data.opNumber || '').toString().trim()) {
+    return createJsonResponse({ status: 'error', message: 'Patient name or phone is required.' });
+  }
   try {
     ensurePatientsOpNumbers(ss);
   } catch (opInitErr) {
@@ -1055,6 +1059,22 @@ function handlePatientRegistration(ss, data) {
   var datePrefix = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd");
   var visitId = (data.visitId || ('VIS-' + datePrefix + '-' + Math.floor(1000 + Math.random() * 9000))).toString().trim();
 
+  // The website and app resend a visit when the first reply was lost: the row is already here, so do not add it twice.
+  if (data.visitId && visitRowExists(visitsSheet, visitId, data.fullName || data.name)) {
+    if (!staffIntakeOnly) {
+      data.visitStatus = visitStatus;
+      return handleCompletePatientTreatment(ss, data);
+    }
+    return createJsonResponse({
+      status: 'success',
+      message: 'Patient intake saved for doctor!',
+      duplicate: true,
+      visitId: visitId,
+      visitStatus: visitStatus,
+      opNumber: data.opNumber || ''
+    });
+  }
+
   var randomSuffix = Math.floor(1000 + Math.random() * 9000);
   var invoiceNo = staffIntakeOnly ? '' : (data.invoiceNo || ('INV-' + datePrefix + '-' + randomSuffix));
 
@@ -1164,7 +1184,7 @@ function handlePatientRegistration(ss, data) {
   if (!staffIntakeOnly && total > 0) {
     try {
       var invoicesSheet = getInvoicesSheet(ss);
-      appendInvoiceRowMapped(invoicesSheet, invoiceData, driveResult.fileUrl || '');
+      upsertInvoiceRowMapped(invoicesSheet, invoiceData, driveResult.fileUrl || '');
     } catch (invErr) {
       Logger.log("Invoices sheet logging notice: " + invErr.toString());
     }
@@ -1207,6 +1227,22 @@ function handlePatientRegistration(ss, data) {
       driveDownloadUrl: driveResult.downloadUrl || ''
     }
   });
+}
+
+/** True when the sheet already has this visit id for the same patient name. */
+function visitRowExists(sheet, visitId, fullName) {
+  var rows = sheet.getDataRange().getValues();
+  if (!rows || rows.length <= 1) return false;
+  var headersLower = rows[0].map(function(h) { return (h || '').toString().toLowerCase().trim(); });
+  var colVisitId = getHeaderColumnIndex(headersLower, ['visit id', 'visitid'], [], -1);
+  if (colVisitId === -1) return false;
+  var colName = getHeaderColumnIndex(headersLower, ['full name', 'patient name', 'name', 'patient'], ['doctor', 'dentist'], -1);
+  var wanted = visitId.toLowerCase();
+  for (var r = rows.length - 1; r >= 1; r--) {
+    if (formatCellValue(rows[r][colVisitId]).toLowerCase() !== wanted) continue;
+    if (colName === -1 || !isDifferentPatientName(rows[r][colName], fullName)) return true;
+  }
+  return false;
 }
 
 /**
@@ -1322,6 +1358,12 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
         // A row already billed under another invoice belongs to a different visit: never overwrite its amounts.
         var rRowInvKey = rRowInv.toLowerCase().replace(/^inv-/, '');
         if (patchFields.invoiceNo && isValidTargetInv && rRowTot > 0 && rRowInvKey && rRowInvKey !== 'sheet' && rRowInvKey !== targetInvNo) continue;
+        var rowDateMatches = Boolean(normalizedTargetDate && (rDate === normalizedTargetDate || rAppt === normalizedTargetDate));
+        // A row with its own, different visit id on another date is a different visit.
+        var rVid2 = colVisitId >= 0 ? formatCellValue(rows[r2][colVisitId]).toLowerCase() : '';
+        if (targetVisitId && rVid2 && rVid2 !== targetVisitId && !rowDateMatches) continue;
+        // Today's bill must not use up a visit booked for a later day.
+        if (patchFields.invoiceNo && normalizedTargetDate && !rowDateMatches && (rAppt || rDate) > normalizedTargetDate) continue;
 
         var opMatch = targetOp.length >= 2 && rOp.length >= 2 && targetOp === rOp;
         var phMatch = (targetPhone10.length >= 10 && rPh10.length >= 10 && targetPhone10 === rPh10) ||
@@ -1366,6 +1408,9 @@ function updateVisitRowInSheets(ss, matchInfo, patchFields) {
         sh.getRange(foundRowIdx, c + 1).setValue(patchFields.visitId);
       } else if (patchFields.visitStatus !== undefined && (h.indexOf('visit status') !== -1 || h === 'status')) {
         sh.getRange(foundRowIdx, c + 1).setValue(patchFields.visitStatus);
+      } else if (patchFields.statusIfPending !== undefined && (h.indexOf('visit status') !== -1 || h === 'status')) {
+        var curStatus = formatCellValue(rows[foundRowIdx - 1][c]).toLowerCase();
+        if (!curStatus || curStatus === 'pending') sh.getRange(foundRowIdx, c + 1).setValue(patchFields.statusIfPending);
       } else if (patchFields.appointmentDate !== undefined && (h.indexOf('appointment date') !== -1 || h.indexOf('appt date') !== -1)) {
         sh.getRange(foundRowIdx, c + 1).setValue(patchFields.appointmentDate);
       } else if (patchFields.lastVisitDate !== undefined && h.indexOf('last') !== -1 && h.indexOf('visit') !== -1) {
@@ -1532,8 +1577,9 @@ function handleCompletePatientTreatment(ss, data) {
       doctorConsulted: invoiceData.doctorConsulted,
       medicalHistory: data.medicalHistory !== undefined ? data.medicalHistory : undefined,
       drugAllergies: data.drugAllergies !== undefined ? data.drugAllergies : undefined,
-      chiefComplaint: data.chiefComplaint || '',
-      diseaseHistory: data.diseaseHistory || invoiceData.treatment,
+      // A bill or payment that does not carry the complaint must leave the recorded one alone.
+      chiefComplaint: data.chiefComplaint || undefined,
+      diseaseHistory: (data.diseaseHistory && data.diseaseHistory !== invoiceData.treatment ? data.diseaseHistory : data.chiefComplaint) || undefined,
       treatment: invoiceData.treatment,
       treatmentCharge: treatmentCharge,
       treatmentNos: treatmentNos,
@@ -1799,6 +1845,8 @@ function handleGenerateInvoice(ss, data) {
         visitDate: invoiceData.date
       },
       {
+        visitStatus: data.visitStatus ? data.visitStatus.toString().trim() : undefined,
+        statusIfPending: total > 0 ? 'Invoice Generated' : undefined,
         doctorConsulted: invoiceData.doctorConsulted,
         treatment: invoiceData.treatment,
         treatmentCharge: treatmentCharge,
@@ -1820,7 +1868,7 @@ function handleGenerateInvoice(ss, data) {
       var newVisit = {};
       for (var invField in invoiceData) newVisit[invField] = invoiceData[invField];
       newVisit.visitId = (data.visitId || ('VIS-' + datePrefix + '-' + Math.floor(1000 + Math.random() * 9000))).toString().trim();
-      newVisit.visitStatus = 'Invoice Generated';
+      newVisit.visitStatus = (data.visitStatus || 'Invoice Generated').toString().trim();
       newVisit.diseaseHistory = invoiceData.treatment;
       newVisit.appointmentDate = invoiceData.date;
       newVisit.lastVisitDate = invoiceData.date;
@@ -1863,6 +1911,19 @@ function handleGenerateInvoice(ss, data) {
   });
 }
 
+/** Turns "2:30 PM", "02:30:00 PM" or "14:30" into "14:30". Anything unreadable becomes the default 10:00 slot. */
+function toTime24h(raw) {
+  var text = (raw || '').toString().toUpperCase();
+  var m = text.match(/(\d{1,2}):(\d{2})/) || text.match(/(\d{1,2})()\s*[AP]\.?M/);
+  if (!m) return '10:00';
+  var hour = parseInt(m[1], 10);
+  var minute = parseInt(m[2] || '0', 10);
+  if (/P\.?M/.test(text) && hour < 12) hour += 12;
+  if (/A\.?M/.test(text) && hour === 12) hour = 0;
+  if (hour > 23 || minute > 59) return '10:00';
+  return ('0' + hour).slice(-2) + ':' + ('0' + minute).slice(-2);
+}
+
 /**
  * Handle Appointment Booking with Google Calendar sync
  */
@@ -1874,17 +1935,9 @@ function handleAddAppointment(ss, data) {
   var timeRaw = (data.time || data.timeSlot || '10:00').toString().trim(); // HH:mm or HH:mm AM/PM
   if (timeRaw.indexOf('1899') !== -1 || !timeRaw) timeRaw = '10:00';
 
-  // Parse hour and minute supporting 12-hour AM/PM and 24-hour formats
-  var isPM = timeRaw.toUpperCase().indexOf('PM') !== -1;
-  var isAM = timeRaw.toUpperCase().indexOf('AM') !== -1;
-  var timeDigits = timeRaw.replace(/[^0-9:]/g, '');
-  var timeParts = timeDigits.split(':');
-  var hour = timeParts.length > 0 ? (parseInt(timeParts[0], 10) || 10) : 10;
-  var minute = timeParts.length > 1 ? (parseInt(timeParts[1], 10) || 0) : 0;
-  if (isPM && hour < 12) hour += 12;
-  if (isAM && hour === 12) hour = 0;
-  var padTwo = function(n) { return ('0' + n).slice(-2); };
-  var timeStr = padTwo(hour) + ':' + padTwo(minute);
+  var timeStr = toTime24h(timeRaw);
+  var hour = parseInt(timeStr.slice(0, 2), 10);
+  var minute = parseInt(timeStr.slice(3), 10);
 
   var patientName = (data.patientName || data.fullName || '').toString().trim();
   var phone = (data.phone || '').toString().trim();
@@ -1894,6 +1947,10 @@ function handleAddAppointment(ss, data) {
   var reason = (data.reason || data.treatment || 'Consultation & Checkup').toString().trim();
   var notes = (data.notes || '').toString().trim();
   var status = data.status || 'Scheduled';
+  // Registration also sends a default 10:00 slot: it may only fill gaps in a booking that already exists.
+  var isAutoBooking = notes.indexOf('Scheduled via Registration') !== -1;
+  var hasNewTime = Boolean(data.time || data.timeSlot) && !isAutoBooking;
+  var hasNewReason = Boolean(data.reason || data.treatment) && !isAutoBooking;
 
   // Deduplicate existing Scheduled appointment for same patient + same date (prevents duplicates on repeat registration saves)
   var existingRows = aptSheet.getDataRange().getValues();
@@ -1903,7 +1960,7 @@ function handleAddAppointment(ss, data) {
   for (var er = existingRows.length - 1; er >= 1; er--) {
     var erRow = existingRows[er];
     var erStatus = formatCellValue(erRow[8]).toLowerCase().trim();
-    if (erStatus === 'cancelled') continue;
+    if (erStatus === 'cancelled' || erStatus === 'completed') continue;
     var erDate = normalizeDate(erRow[4]);
     var erPhoneDigits = extractDigits(formatCellValue(erRow[2]));
     var erPhone10 = erPhoneDigits.length >= 10 ? erPhoneDigits.slice(-10) : erPhoneDigits;
@@ -1912,9 +1969,19 @@ function handleAddAppointment(ss, data) {
       (!targetPhone10 && targetNameClean && erNameClean === targetNameClean);
     if (samePatient && erDate === dateStr) {
       var existingAptId = formatCellValue(erRow[0]);
-      if (doctor) aptSheet.getRange(er + 1, 7).setValue(doctor);
-      if (reason) aptSheet.getRange(er + 1, 8).setValue(reason);
-      if (notes) aptSheet.getRange(er + 1, 12).setValue(notes);
+      var erDoctor = formatCellValue(erRow[6]);
+      var erReason = formatCellValue(erRow[7]);
+      var erNotes = formatCellValue(erRow[11]);
+      var erTime = formatTimeCellValue(erRow[5]);
+      var finalTime = hasNewTime ? timeStr : erTime;
+      var finalDoctor = (doctor && (!isAutoBooking || !erDoctor)) ? doctor : erDoctor;
+      var finalReason = (hasNewReason || !erReason) ? reason : erReason;
+      var finalNotes = (notes && (!isAutoBooking || !erNotes)) ? notes : erNotes;
+      if (finalTime !== erTime) aptSheet.getRange(er + 1, 6).setValue("'" + finalTime);
+      if (finalDoctor !== erDoctor) aptSheet.getRange(er + 1, 7).setValue(finalDoctor);
+      if (finalReason !== erReason) aptSheet.getRange(er + 1, 8).setValue(finalReason);
+      if (finalNotes !== erNotes) aptSheet.getRange(er + 1, 12).setValue(finalNotes);
+      if (finalTime !== erTime) moveCalendarEvent(formatCellValue(erRow[9]), dateStr, finalTime);
       return createJsonResponse({
         status: 'success',
         message: 'Appointment already scheduled for this date and updated.',
@@ -1924,11 +1991,11 @@ function handleAddAppointment(ss, data) {
           phone: phone,
           email: email,
           date: dateStr,
-          time: formatTimeCellValue(erRow[5]) || timeStr,
-          doctor: doctor || formatCellValue(erRow[6]),
-          reason: reason || formatCellValue(erRow[7]),
+          time: finalTime,
+          doctor: finalDoctor,
+          reason: finalReason,
           status: formatCellValue(erRow[8]) || status,
-          notes: notes
+          notes: finalNotes
         }
       });
     }
@@ -2010,6 +2077,22 @@ function handleAddAppointment(ss, data) {
   });
 }
 
+/** Moves an existing clinic calendar event to a new start time (30 minute slot). */
+function moveCalendarEvent(calEventId, dateStr, timeStr) {
+  if (!calEventId || !dateStr) return;
+  try {
+    var cal = getClinicCalendar();
+    var event = cal ? cal.getEventById(calEventId) : null;
+    if (!event) return;
+    var dp = dateStr.split('-');
+    var tp = timeStr.split(':');
+    var start = new Date(parseInt(dp[0], 10), parseInt(dp[1], 10) - 1, parseInt(dp[2], 10), parseInt(tp[0], 10), parseInt(tp[1], 10) || 0);
+    event.setTime(start, new Date(start.getTime() + 30 * 60 * 1000));
+  } catch (moveErr) {
+    Logger.log("Calendar move notice: " + moveErr.toString());
+  }
+}
+
 /**
  * Handle Appointment Rescheduling with Google Calendar update
  */
@@ -2019,6 +2102,7 @@ function handleRescheduleAppointment(ss, data) {
   var newDate = (data.newDate || data.date || '').toString().trim();
   var newTime = (data.newTime || data.time || '10:00').toString().trim();
   if (newTime.indexOf('1899') !== -1 || !newTime) newTime = '10:00';
+  newTime = toTime24h(newTime);
   var newDoctor = (data.doctor || '').toString().trim();
   if (newDoctor.toLowerCase().indexOf('consulting specialist') !== -1) newDoctor = '';
   var notes = (data.notes || '').toString().trim();
@@ -2054,13 +2138,16 @@ function handleRescheduleAppointment(ss, data) {
 
   for (var i = 1; i < rangeData.length; i++) {
     var rowId = formatCellValue(rangeData[i][colId - 1]);
-    if (rowId === aptId || (aptId && rowId && (rowId.indexOf(aptId) !== -1 || aptId.indexOf(rowId) !== -1))) {
+    if (rowId === aptId) {
       foundRow = i + 1;
       patientName = formatCellValue(rangeData[i][colName - 1]);
       if (!patientPhone && colPhone - 1 < rangeData[i].length) {
         patientPhone = formatCellValue(rangeData[i][colPhone - 1]);
       }
       calEventId = (colCal - 1 < rangeData[i].length) ? formatCellValue(rangeData[i][colCal - 1]) : '';
+      if (data.doctor === undefined && colDoctor - 1 < rangeData[i].length) {
+        newDoctor = formatCellValue(rangeData[i][colDoctor - 1]);
+      }
       break;
     }
   }
@@ -2160,18 +2247,31 @@ function handleUpdateAppointmentStatus(ss, data) {
   }
 
   var headers = rangeData[0];
-  var colId = 1, colStatus = 9;
+  var colId = 1, colStatus = 9, colCal = -1;
   for (var c = 0; c < headers.length; c++) {
     var h = (headers[c] || '').toString().toLowerCase();
     if (h.indexOf('appointment id') !== -1 || (h.indexOf('id') !== -1 && h.indexOf('cal') === -1)) colId = c + 1;
     else if (h.indexOf('status') !== -1) colStatus = c + 1;
+    else if (h.indexOf('cal') !== -1 || h.indexOf('event') !== -1) colCal = c + 1;
   }
 
   var found = false;
   for (var i = 1; i < rangeData.length; i++) {
     var rowId = formatCellValue(rangeData[i][colId - 1]);
-    if (rowId === aptId || (aptId && rowId && (rowId.indexOf(aptId) !== -1 || aptId.indexOf(rowId) !== -1))) {
+    if (rowId === aptId) {
       aptSheet.getRange(i + 1, colStatus).setValue(newStatus);
+      var calEventId = colCal > 0 ? formatCellValue(rangeData[i][colCal - 1]) : '';
+      if (newStatus.toLowerCase() === 'cancelled' && calEventId) {
+        // Nobody should be reminded of a cancelled appointment. Rescheduling it later creates a new event.
+        try {
+          var cal = getClinicCalendar();
+          var event = cal ? cal.getEventById(calEventId) : null;
+          if (event) event.deleteEvent();
+          aptSheet.getRange(i + 1, colCal).setValue('');
+        } catch (calErr) {
+          Logger.log("Calendar cancel notice: " + calErr.toString());
+        }
+      }
       found = true;
       break;
     }
@@ -2221,10 +2321,25 @@ function saveInvoiceToGoogleDrive(inv) {
 /**
  * Builds printable standalone HTML invoice template
  */
-function buildInvoiceHtml(inv) {
-  var ageStr = inv.age ? (inv.age + ' yrs') : (inv.dob || 'N/A');
+function escapeHtmlText(val) {
+  return (val === null || val === undefined ? '' : val).toString()
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildInvoiceHtml(rawInv) {
+  var inv = {};
+  for (var f in rawInv) inv[f] = typeof rawInv[f] === 'string' ? escapeHtmlText(rawInv[f]) : rawInv[f];
+  inv.customCharges = (Array.isArray(rawInv.customCharges) ? rawInv.customCharges : []).map(function(c) {
+    return { title: escapeHtmlText(c && c.title), amount: c && c.amount };
+  });
+  var rawAge = (inv.age || inv.dob || '').toString().trim();
+  var ageStr = /^\d{1,3}$/.test(rawAge) ? (rawAge + ' yrs') : (rawAge || 'N/A');
   var addrStr = inv.address || inv.email || 'N/A';
   var opStr = inv.opNumber || 'N/A';
+  var payModeText = inv.paymentMode || 'Cash';
+  var payStatus = (parseFloat(inv.balanceRemaining) || 0) > 0
+    ? ('BALANCE DUE (' + payModeText + ')')
+    : (payModeText.toString().toLowerCase().indexOf('pending') !== -1 ? 'PAYMENT PENDING' : ('PAID (' + payModeText + ')'));
 
   return '<!DOCTYPE html>' +
     '<html><head><meta charset="UTF-8"><title>Invoice ' + inv.invoiceNo + '</title>' +
@@ -2267,7 +2382,7 @@ function buildInvoiceHtml(inv) {
     '</div>' +
     '<div class="header">' +
     '  <div><div class="title">Clinical Patient Invoice</div><div class="subtitle">Official Medical Consultation & Services Receipt</div></div>' +
-    '  <div class="inv-meta"><h2>' + inv.invoiceNo + '</h2><p>Date: ' + inv.timestamp + '</p><p><strong>PAID (' + (inv.paymentMode || 'Cash') + ')</strong></p></div>' +
+    '  <div class="inv-meta"><h2>' + inv.invoiceNo + '</h2><p>Date: ' + inv.timestamp + '</p><p><strong>' + payStatus + '</strong></p></div>' +
     '</div>' +
     '<div class="patient-info">' +
     '  <div class="info-item"><span class="info-label">Patient Name: </span>' + inv.fullName + '</div>' +
@@ -2320,7 +2435,7 @@ function buildInvoiceHtml(inv) {
       if (!rows) {
         rows += '<tr><td>' + (idx++) + '</td><td>Dental Consultation & Services</td><td class="amount">' + tot.toFixed(2) + '</td></tr>';
       }
-      rows += '<tr class="total-row"><td colspan="2" style="text-align:right;">Total Amount Due:</td><td class="amount">' + tot.toFixed(2) + '</td></tr>';
+      rows += '<tr class="total-row"><td colspan="2" style="text-align:right;">Total Amount:</td><td class="amount">' + tot.toFixed(2) + '</td></tr>';
       var advAmt = parseFloat(inv.advancePayment) || 0;
       var balAmt = parseFloat(inv.balanceRemaining) || 0;
       rows += '<tr class="total-row"><td colspan="2" style="text-align:right;">Advance Paid Rs:</td><td class="amount">' + advAmt.toFixed(2) + '</td></tr>';
@@ -2355,6 +2470,14 @@ function formatCellValue(val) {
   return s;
 }
 
+/** Like formatCellValue, but keeps the time of day so same-day visits and invoices stay in order. */
+function formatTimestampCellValue(val) {
+  if (!(val instanceof Date) || val.getFullYear() <= 1900) return formatCellValue(val);
+  var two = function(n) { return ('0' + n).slice(-2); };
+  var hms = two(val.getHours()) + ':' + two(val.getMinutes()) + ':' + two(val.getSeconds());
+  return formatCellValue(val) + (hms === '00:00:00' ? '' : ' ' + hms);
+}
+
 function formatTimeCellValue(val) {
   if (val === null || val === undefined) return '10:00';
   if (val instanceof Date) {
@@ -2365,7 +2488,7 @@ function formatTimeCellValue(val) {
   var str = val.toString().trim();
   if (str.charAt(0) === "'") str = str.substring(1).trim();
   if (str.indexOf('1899') !== -1 || str === '') return '10:00';
-  return str;
+  return toTime24h(str);
 }
 
 /**
@@ -2531,13 +2654,17 @@ function handleGetAppointments(ss, params) {
     var createdAt = formatCellValue(row[10]);
     var notes = formatCellValue(row[11]);
 
-    if (aptDate === todayStr) todayCount++;
-    if (aptDate >= todayStr) upcomingCount++;
+    if (status.toLowerCase() !== 'cancelled') {
+      if (aptDate === todayStr) todayCount++;
+      if (aptDate >= todayStr) upcomingCount++;
+    }
 
     var matches = false;
 
     if (filterType === 'today') {
       if (aptDate === todayStr) matches = true;
+    } else if (filterType === 'upcoming' && status.toLowerCase() === 'cancelled') {
+      matches = false;
     } else if (filterType === 'upcoming') {
       // Upcoming includes today and all future dates!
       if (aptDate >= todayStr) matches = true;
@@ -2649,7 +2776,7 @@ function handleSearchPatient(ss, params) {
     var colTotal = getHeaderColumnIndex(headersLower, ['total amount', 'total', 'amount'], [], 13);
     var colAdvance = getHeaderColumnIndex(headersLower, ['advance payment', 'advance paid', 'advance'], [], -1);
     var colBalance = getHeaderColumnIndex(headersLower, ['balance remaining', 'balance due', 'balance'], [], -1);
-    var colPayment = getHeaderColumnIndex(headersLower, ['payment', 'mode'], [], 14);
+    var colPayment = getHeaderColumnIndex(headersLower, ['payment mode', 'payment', 'mode'], ['advance', 'balance'], 14);
     var colInvoice = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice number', 'invoice'], ['drive', 'url', 'file'], 15);
     var colDrive = getHeaderColumnIndex(headersLower, ['drive', 'url', 'link', 'file'], [], 16);
     var colOp = getHeaderColumnIndex(headersLower, ['op number', 'op no', 'opnum', 'op#', 'patient id', 'op'], ['option', 'copy', 'hospital', 'operation', 'stop'], -1);
@@ -2746,7 +2873,7 @@ function handleSearchPatient(ss, params) {
         visits.push({
           visitId: rowVisitId,
           visitStatus: rowVisitStatus,
-          timestamp: getRowVal(row, colTimestamp),
+          timestamp: colTimestamp < row.length ? formatTimestampCellValue(row[colTimestamp]) : '',
           fullName: getRowVal(row, colName),
           phone: rawPhone,
           email: rowEmailVal,
@@ -2759,7 +2886,7 @@ function handleSearchPatient(ss, params) {
           drugAllergies: colAllergies >= 0 ? getRowVal(row, colAllergies) : '',
           chiefComplaint: colChief >= 0 ? getRowVal(row, colChief) : '',
           diseaseHistory: getRowVal(row, colDisease),
-          treatment: tDesc || getRowVal(row, colDisease),
+          treatment: tDesc || (numTot > 0 ? getRowVal(row, colDisease) : ''),
           treatmentCharge: tCharge,
           treatmentNos: tNos,
           treatmentRate: tRate,
@@ -2821,7 +2948,7 @@ function handleSearchPatient(ss, params) {
 
           // Column fallbacks if headers weren't matched
           var rowOp = colOp >= 0 ? formatCellValue(iRow[colOp]) : '';
-          var rowTime = colTime >= 0 ? formatCellValue(iRow[colTime]) : (iRow.length >= 12 ? formatCellValue(iRow[2]) : formatCellValue(iRow[1]));
+          var rowTime = colTime >= 0 ? formatTimestampCellValue(iRow[colTime]) : (iRow.length >= 12 ? formatCellValue(iRow[2]) : formatCellValue(iRow[1]));
           var rowName = colName >= 0 ? formatCellValue(iRow[colName]) : (iRow.length >= 12 ? formatCellValue(iRow[3]) : formatCellValue(iRow[2]));
           var rowPhone = colPhone >= 0 ? formatCellValue(iRow[colPhone]) : (iRow.length >= 12 ? formatCellValue(iRow[4]) : formatCellValue(iRow[3]));
           var rowDoc = colDoctor >= 0 ? formatCellValue(iRow[colDoctor]) : (iRow.length >= 12 ? formatCellValue(iRow[5]) : formatCellValue(iRow[4]));
@@ -3150,7 +3277,7 @@ function handleGetPatients(ss) {
       var colTotal = getHeaderColumnIndex(headersLower, ['total amount', 'total', 'amount', 'fee'], [], 13);
       var colAdvance = getHeaderColumnIndex(headersLower, ['advance payment', 'advance paid', 'advance'], [], -1);
       var colBalance = getHeaderColumnIndex(headersLower, ['balance remaining', 'balance due', 'balance'], [], -1);
-      var colPayment = getHeaderColumnIndex(headersLower, ['payment', 'mode'], [], 14);
+      var colPayment = getHeaderColumnIndex(headersLower, ['payment mode', 'payment', 'mode'], ['advance', 'balance'], 14);
       var colInvoice = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice number', 'invoice'], ['drive', 'url', 'file'], 15);
       var colDrive = getHeaderColumnIndex(headersLower, ['drive', 'url', 'link', 'file'], [], 16);
 
@@ -3251,13 +3378,13 @@ function handleGetPatients(ss) {
         var visitObj = {
           visitId: pVisitId,
           visitStatus: pVisitStatus,
-          timestamp: getRowVal(row, colTimestamp),
+          timestamp: colTimestamp < row.length ? formatTimestampCellValue(row[colTimestamp]) : '',
           doctorConsulted: doc,
           medicalHistory: getRowVal(row, colMedical),
           drugAllergies: pAllergies,
           chiefComplaint: pChief,
           diseaseHistory: getRowVal(row, colDisease),
-          treatment: tDesc || getRowVal(row, colDisease),
+          treatment: tDesc || (tot > 0 ? getRowVal(row, colDisease) : ''),
           treatmentCharge: tCharge,
           treatmentNos: tNos,
           treatmentRate: tRate,
@@ -3317,7 +3444,11 @@ function handleGetPatients(ss) {
             var g = getRowVal(row, colGender);
             if (g) p.gender = g;
           }
-          if (!p.medicalHistory && getRowVal(row, colMedical)) p.medicalHistory = getRowVal(row, colMedical);
+          var isNewerVisit = Boolean(visitObj.timestamp && visitObj.timestamp >= (p.latestVisit || ''));
+          var rowMedical = getRowVal(row, colMedical);
+          if (rowMedical && (!p.medicalHistory || isNewerVisit)) p.medicalHistory = rowMedical;
+          if (pAllergies && (!p.drugAllergies || isNewerVisit)) p.drugAllergies = pAllergies;
+          if (pChief && (!p.chiefComplaint || isNewerVisit)) p.chiefComplaint = pChief;
           if (!p.diseaseHistory && getRowVal(row, colDisease)) p.diseaseHistory = getRowVal(row, colDisease);
           if (doc && (!p.doctorConsulted || p.doctorConsulted === 'Attending Doctor')) p.doctorConsulted = doc;
           if (visitObj.timestamp && (!p.latestVisit || visitObj.timestamp > p.latestVisit)) {
@@ -3390,7 +3521,7 @@ function handleGetPatients(ss) {
           var iRow = invData[j];
           var iNo = colInvNo >= 0 ? formatCellValue(iRow[colInvNo]) : formatCellValue(iRow[0]);
           var iOp = colOp >= 0 ? formatCellValue(iRow[colOp]) : '';
-          var iTime = colTime >= 0 ? formatCellValue(iRow[colTime]) : (iRow.length >= 12 ? formatCellValue(iRow[2]) : formatCellValue(iRow[1]));
+          var iTime = colTime >= 0 ? formatTimestampCellValue(iRow[colTime]) : (iRow.length >= 12 ? formatCellValue(iRow[2]) : formatCellValue(iRow[1]));
           var iName = colName >= 0 ? formatCellValue(iRow[colName]) : (iRow.length >= 12 ? formatCellValue(iRow[3]) : formatCellValue(iRow[2]));
           var iPhone = colPhone >= 0 ? formatCellValue(iRow[colPhone]) : (iRow.length >= 12 ? formatCellValue(iRow[4]) : formatCellValue(iRow[3]));
           var iDoc = colDoctor >= 0 ? formatCellValue(iRow[colDoctor]) : (iRow.length >= 12 ? formatCellValue(iRow[5]) : formatCellValue(iRow[4]));
@@ -3882,7 +4013,7 @@ function handleGetAccounts(ss, params) {
     var colXray = getHeaderColumnIndex(headersLower, ['xray', 'x-ray'], [], 11);
     var colPharm = getHeaderColumnIndex(headersLower, ['pharm', 'medicin'], [], 12);
     var colTotal = getHeaderColumnIndex(headersLower, ['total amount', 'total'], [], 13);
-    var colPayment = getHeaderColumnIndex(headersLower, ['payment', 'mode'], [], 14);
+    var colPayment = getHeaderColumnIndex(headersLower, ['payment mode', 'payment', 'mode'], ['advance', 'balance'], 14);
     var colInvoice = getHeaderColumnIndex(headersLower, ['invoice no', 'invoice'], ['drive', 'url'], 15);
 
     var getRowVal = function(row, colIdx) {
@@ -3894,7 +4025,7 @@ function handleGetAccounts(ss, params) {
       var row = visitData[i];
       if (!row || row.length === 0) continue;
 
-      var ts = getRowVal(row, colTimestamp);
+      var ts = colTimestamp < row.length ? formatTimestampCellValue(row[colTimestamp]) : '';
       var rowDateStr = normalizeDate(ts);
       var pName = getRowVal(row, colName) || 'Patient';
       var phone = getRowVal(row, colPhone);
@@ -3923,12 +4054,12 @@ function handleGetAccounts(ss, params) {
 
       // Payment modes
       var pModeLower = pMode.toLowerCase();
-      if (pModeLower.indexOf('upi') !== -1 || pModeLower.indexOf('online') !== -1 || pModeLower.indexOf('gpay') !== -1) {
+      if (pModeLower.indexOf('pending') !== -1) {
+        paymentModes.Pending += tot;
+      } else if (/upi|online|g\s*pay|google\s*pay|phone\s*pe|paytm/.test(pModeLower)) {
         paymentModes.UPI += tot;
       } else if (pModeLower.indexOf('card') !== -1) {
         paymentModes.Card += tot;
-      } else if (pModeLower.indexOf('pending') !== -1) {
-        paymentModes.Pending += tot;
       } else if (pModeLower.indexOf('cash') !== -1) {
         paymentModes.Cash += tot;
       } else {
@@ -4261,6 +4392,8 @@ function handleImportPatients(ss, data) {
     var genderStr = (item.gender || 'Not Specified').toString().trim();
     var medStr = (item.medicalHistory || '').toString().trim();
     var disStr = (item.diseaseHistory || item.treatment || '').toString().trim();
+    var allergyStr = (item.drugAllergies || item.allergies || '').toString().trim();
+    var chiefStr = (item.chiefComplaint || '').toString().trim();
 
     var rowArr = [];
     for (var c = 0; c < headersLower.length; c++) {
@@ -4276,10 +4409,15 @@ function handleImportPatients(ss, data) {
       else if (h.indexOf('dob') !== -1 || h.indexOf('birth') !== -1) val = dobStr;
       else if (h.indexOf('gender') !== -1 || h.indexOf('sex') !== -1) val = genderStr;
       else if (h.indexOf('medical') !== -1) val = medStr;
-      else if (h.indexOf('allerg') !== -1 || h.indexOf('drug') !== -1 || h.indexOf('disease') !== -1) val = disStr;
+      else if (h.indexOf('allerg') !== -1 || h.indexOf('drug') !== -1) val = allergyStr;
+      else if (h.indexOf('chief') !== -1 || h.indexOf('complaint') !== -1) val = chiefStr;
+      else if (h.indexOf('disease') !== -1) val = disStr;
+      else if (h.indexOf('visit id') !== -1 || h === 'visitid') val = 'VIS-IMP-' + nowTs.replace(/[^0-9]/g, '') + '-' + (i + 1);
+      // Old records are history, not patients waiting for the doctor today.
+      else if (h.indexOf('visit status') !== -1 || h === 'status') val = 'Completed';
       else if (h.indexOf('last') !== -1 && h.indexOf('visit') !== -1) val = tsStr.split(' ')[0];
       else if (h.indexOf('doctor') !== -1) val = doctorStr;
-      else if (h.indexOf('consult') !== -1 || h.indexOf('xray') !== -1 || h.indexOf('x-ray') !== -1 || h.indexOf('pharm') !== -1 || h.indexOf('total') !== -1 || h.indexOf('amount') !== -1) val = '0.00';
+      else if (h.indexOf('consult') !== -1 || h.indexOf('xray') !== -1 || h.indexOf('x-ray') !== -1 || h.indexOf('pharm') !== -1 || h.indexOf('total') !== -1 || h.indexOf('amount') !== -1 || h.indexOf('advance') !== -1 || h.indexOf('balance') !== -1) val = '0.00';
       else if (h.indexOf('payment') !== -1 || h.indexOf('mode') !== -1) val = 'Cash';
       rowArr.push(val);
     }

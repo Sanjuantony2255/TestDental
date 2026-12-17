@@ -64,6 +64,22 @@ const List<String> kDentalTreatments = [
 ];
 
 /// Clinic Doctors and Consultant Specialists for Manjaly Multi Speciality Dental Care
+/// Splits a stored "A, B" treatment text. Some treatment names contain commas themselves and stay whole.
+List<String> splitTreatments(String text) {
+  final withComma = kDentalTreatments.where((t) => t.contains(',')).toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
+  final result = <String>[];
+  var rest = text.trim();
+  while (rest.isNotEmpty) {
+    final whole = withComma.where((t) => rest == t || rest.startsWith('$t,')).firstOrNull;
+    final comma = rest.indexOf(',');
+    final part = whole ?? (comma < 0 ? rest : rest.substring(0, comma));
+    if (part.trim().isNotEmpty && !result.contains(part.trim())) result.add(part.trim());
+    rest = rest.length > part.length ? rest.substring(part.length + 1).trim() : '';
+  }
+  return result;
+}
+
 const List<String> kClinicDoctors = [
   'Dr. Jeswin Jose BDS (Doctor)',
   'Dr. Olevia Emmatty Joseph BDS (Doctor)',

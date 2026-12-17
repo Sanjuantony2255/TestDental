@@ -23,6 +23,27 @@ class Appointment {
     this.notes = '',
   });
 
+  Appointment copyWith({
+    String? id,
+    String? opNumber,
+    String? doctor,
+    String? date,
+    String? timeSlot,
+    String? status,
+    String? notes,
+  }) => Appointment(
+    id: id ?? this.id,
+    opNumber: opNumber ?? this.opNumber,
+    patientName: patientName,
+    phone: phone,
+    doctor: doctor ?? this.doctor,
+    date: date ?? this.date,
+    timeSlot: timeSlot ?? this.timeSlot,
+    reason: reason,
+    status: status ?? this.status,
+    notes: notes ?? this.notes,
+  );
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'opNumber': opNumber,

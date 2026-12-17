@@ -459,7 +459,10 @@
             const isBlocked = isAccounts ? (role !== 'admin') : !canAccessDoctor();
 
             if (isBlocked) {
-                pageSections.forEach(el => { el.style.display = 'none'; });
+                pageSections.forEach(el => {
+                    if (el.dataset.roleDisplay === undefined) el.dataset.roleDisplay = el.style.display;
+                    el.style.display = 'none';
+                });
                 if (!restrictedCard) {
                     restrictedCard = document.createElement('div');
                     restrictedCard.id = 'accountsRestrictedCard';
@@ -492,7 +495,12 @@
                 document.getElementById('cardSwitchAdminBtn').addEventListener('click', () => setRole('admin'));
             } else {
                 if (restrictedCard) restrictedCard.style.display = 'none';
-                pageSections.forEach(el => { el.style.display = ''; });
+                // Put back each section's own setting: loaders and empty messages must stay hidden.
+                pageSections.forEach(el => {
+                    if (el.dataset.roleDisplay === undefined) return;
+                    el.style.display = el.dataset.roleDisplay;
+                    delete el.dataset.roleDisplay;
+                });
             }
         }
 

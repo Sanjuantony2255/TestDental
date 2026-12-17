@@ -72,6 +72,49 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     }
   }
 
+  /// Text filled in from a found patient. It goes again when another name or phone is entered, unless edited.
+  final Map<TextEditingController, String> _autoFilled = {};
+
+  void _autofill(TextEditingController ctrl, String text) {
+    ctrl.text = text;
+    _autoFilled[ctrl] = text;
+  }
+
+  void _dropAutofill() {
+    _autoFilled.forEach((ctrl, text) {
+      if (text.isNotEmpty && ctrl.text == text) ctrl.clear();
+    });
+    if (_autoFilled.containsKey(_drugAllergiesController)) _medicalHistory = _medicalHistoryOptions.first;
+    _autoFilled.clear();
+  }
+
+  void _setGender(String value) {
+    final g = value.trim();
+    if (g.isEmpty || g == 'Not Specified') return;
+    const standard = ['Male', 'Female', 'Other'];
+    final known = standard.where((s) => s.toLowerCase() == g.toLowerCase()).firstOrNull;
+    _gender = known ?? 'Other';
+    _manualGenderController.text = known == null ? g : '';
+  }
+
+  /// Shows the stored medical record, so saving a revisit keeps it.
+  void _fillMedical(Patient existing) {
+    _autofill(
+      _drugAllergiesController,
+      ApiService.hasMedicalText(existing.drugAllergies) ? existing.drugAllergies : '',
+    );
+    final history = existing.medicalHistory.trim();
+    if (!ApiService.hasMedicalText(history)) {
+      _medicalHistory = _medicalHistoryOptions.first;
+      _manualMedicalHistoryController.clear();
+    } else if (_medicalHistoryOptions.contains(history)) {
+      _medicalHistory = history;
+    } else {
+      _medicalHistory = 'Other Condition (Enter Manually)';
+      _manualMedicalHistoryController.text = history;
+    }
+  }
+
   String _gender = 'Male';
   final _manualGenderController = TextEditingController();
   String _doctor = kClinicDoctors[0];
@@ -186,10 +229,13 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           _opAutoFilled = true;
         }
         if (_ageController.text.trim().isEmpty && bestAge > 0) {
-          _ageController.text = bestAge.toString();
+          _autofill(_ageController, bestAge.toString());
         }
         if (_addressController.text.trim().isEmpty && bestAddr.isNotEmpty) {
-          _addressController.text = bestAddr;
+          _autofill(_addressController, bestAddr);
+        }
+        if (!_autoFilled.containsKey(_drugAllergiesController) && _drugAllergiesController.text.trim().isEmpty) {
+          _fillMedical(matched);
         }
       });
       if (_isRevisit && nameVal.isEmpty) {
@@ -202,8 +248,13 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       return;
     }
 
-    if (_isAlreadyRegistered) {
+    // A revisit with the same name and a new phone number is still the same patient.
+    final samePerson = _isRevisit &&
+        nameVal.isNotEmpty &&
+        nameVal.toLowerCase() == (_suggestedPatientName ?? '').trim().toLowerCase();
+    if (_isAlreadyRegistered && !samePerson) {
       setState(() {
+        _dropAutofill();
         _isAlreadyRegistered = false;
         _suggestedOpNumber = null;
         _suggestedPatientName = null;
@@ -242,8 +293,9 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
 
       // 1. Query cloud search by phone or OP first for fresh sheet data
       final cloudQuery = q10.isNotEmpty ? q10 : opVal;
-      final cloudResults = await ApiService.searchPatientsInCloud(cloudQuery);
-      final cloudMatches = cloudResults.where((p) =>
+      final cloudResults = await ApiService.searchPatientsInCloudOrNull(cloudQuery);
+      final offline = cloudResults == null;
+      final cloudMatches = (cloudResults ?? <Patient>[]).where((p) =>
         opOnlyLookup
             ? ApiService.samePatientIdentity(p, opNumber: opVal)
             : ApiService.samePatientIdentity(p, name: nameVal, phone: phoneVal)
@@ -272,18 +324,19 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           if (matched == null) {
             matched = bestLocal;
           } else {
-            matched = Patient(
-              id: matched.id.isNotEmpty ? matched.id : bestLocal.id,
+            matched = matched.copyWith(
               opNumber: matched.opNumber.trim().isNotEmpty ? matched.opNumber : bestLocal.opNumber,
-              name: matched.name.isNotEmpty ? matched.name : bestLocal.name,
               phone: matched.phone.isNotEmpty ? matched.phone : bestLocal.phone,
+              email: matched.email.isNotEmpty ? matched.email : bestLocal.email,
               dob: matched.dob.isNotEmpty ? matched.dob : bestLocal.dob,
               age: matched.age > 0 ? matched.age : bestLocal.age,
               address: matched.address.trim().isNotEmpty ? matched.address : bestLocal.address,
-              gender: matched.gender.isNotEmpty ? matched.gender : bestLocal.gender,
+              gender: matched.gender != 'Not Specified' ? matched.gender : bestLocal.gender,
               doctor: matched.doctor.isNotEmpty ? matched.doctor : bestLocal.doctor,
-              registrationDate: matched.registrationDate.isNotEmpty ? matched.registrationDate : bestLocal.registrationDate,
-              visits: bestLocal.visits.isNotEmpty ? bestLocal.visits : matched.visits,
+              medicalHistory:
+                  ApiService.hasMedicalText(matched.medicalHistory) ? matched.medicalHistory : bestLocal.medicalHistory,
+              drugAllergies:
+                  ApiService.hasMedicalText(matched.drugAllergies) ? matched.drugAllergies : bestLocal.drugAllergies,
             );
           }
         }
@@ -311,16 +364,15 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             filledParts.add('OP: $op');
           }
           if (matched.age > 0) {
-            _ageController.text = matched.age.toString();
+            _autofill(_ageController, matched.age.toString());
             filledParts.add('Age: ${matched.age}');
           }
           if (matched.address.trim().isNotEmpty) {
-            _addressController.text = matched.address.trim();
+            _autofill(_addressController, matched.address.trim());
             filledParts.add('Address');
           }
-          if (matched.gender.trim().isNotEmpty) {
-            _gender = matched.gender.trim();
-          }
+          _setGender(matched.gender);
+          _fillMedical(matched);
           _checkStatusSuccess = true;
           _checkStatusMessage = filledParts.isNotEmpty
               ? 'Existing patient found (${matched.name})! Auto-filled ${filledParts.join(', ')}.'
@@ -329,7 +381,9 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       } else {
         setState(() {
           _checkStatusSuccess = false;
-          _checkStatusMessage = 'No existing patient found matching Name "$nameVal" & Phone "$phoneVal".';
+          _checkStatusMessage = offline
+              ? 'Could not reach the sheet, and this phone has no saved record of this patient. Try again when online.'
+              : 'No existing patient found matching Name "$nameVal" & Phone "$phoneVal".';
         });
       }
     } catch (_) {
@@ -379,10 +433,12 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
         _opController.clear();
         _opAutoFilled = false;
       }
-      _ageController.text = existing.age > 0 ? existing.age.toString() : '';
-      _emailController.text = existing.email;
-      _addressController.text = existing.address;
-      _gender = existing.gender.isNotEmpty ? existing.gender : 'Male';
+      _autofill(_ageController, existing.age > 0 ? existing.age.toString() : '');
+      _autofill(_emailController, existing.email);
+      _autofill(_addressController, existing.address);
+      _gender = 'Male';
+      _manualGenderController.clear();
+      _setGender(existing.gender);
       final existingDoc = existing.doctor.isNotEmpty ? existing.doctor : kClinicDoctors[0];
       if (kClinicDoctors.contains(existingDoc)) {
         _doctor = existingDoc;
@@ -392,14 +448,11 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       }
       if (existing.diseaseHistory.contains(' - ')) {
         final parts = existing.diseaseHistory.split(' - ');
-        _chiefComplaintController.text = parts[0].trim();
+        _autofill(_chiefComplaintController, parts[0].trim());
       } else {
         _chiefComplaintController.text = '';
       }
-      _drugAllergiesController.text = existing.drugAllergies == 'None' ? '' : existing.drugAllergies;
-      if (_medicalHistoryOptions.contains(existing.medicalHistory)) {
-        _medicalHistory = existing.medicalHistory;
-      }
+      _fillMedical(existing);
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -587,11 +640,14 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
         orElse: () => Patient(id: '', opNumber: '', name: '', phone: '', gender: '', doctor: '', registrationDate: ''),
       );
       if (opOwner.id.isNotEmpty) {
+        final ownerName = opOwner.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
         final samePerson = ApiService.samePatientIdentity(
-          opOwner,
-          name: _nameController.text,
-          phone: _phoneController.text,
-        );
+              opOwner,
+              name: _nameController.text,
+              phone: _phoneController.text,
+            ) ||
+            // A returning patient may have a new phone number.
+            (_isRevisit && ownerName == cleanInputName);
         if (!samePerson) {
           setState(() => _isSubmitting = false);
           if (mounted) {
@@ -708,33 +764,19 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     // Save locally immediately for Doctor
     await widget.storage.savePatient(patient);
 
-    // Sync online with Google Sheet (staff intake only, no invoice yet)
-    ApiService.syncRegistrationOnlineWithResult(
+    // Sync online with Google Sheet (staff intake only, no invoice yet). It waits on this phone until it arrives.
+    widget.storage
+        .submitOrQueue(
       patient,
       null,
+      action: 'patientRegistration',
       staffIntakeOnly: true,
       visitId: visitId,
       visitStatus: 'Pending',
       chiefComplaint: complaintVal,
-    ).then((result) async {
-      if (result != null) {
-        final serverOp = (result['invoice'] is Map ? result['invoice']['opNumber'] : result['opNumber'])?.toString().trim() ?? '';
-        if (serverOp.isNotEmpty && serverOp != patient.opNumber) {
-          await widget.storage.updatePatientAndInvoiceOp(patient.id, '', serverOp);
-        }
-        await Future.delayed(const Duration(seconds: 2));
-        await widget.storage.syncWithCloud();
-      } else {
-        await widget.storage.queuePendingRegistration(
-          patient,
-          null,
-          action: 'patientRegistration',
-          staffIntakeOnly: true,
-          visitId: visitId,
-          visitStatus: 'Pending',
-          chiefComplaint: complaintVal,
-        );
-      }
+    )
+        .then((sent) {
+      if (sent) widget.storage.syncWithCloud();
     });
 
     setState(() => _isSubmitting = false);
@@ -1001,7 +1043,13 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     _addressController.clear();
     _chiefComplaintController.clear();
     _drugAllergiesController.clear();
+    _autoFilled.clear();
+    _gender = 'Male';
+    _manualGenderController.clear();
+    _doctor = kClinicDoctors[0];
+    _manualDoctorController.clear();
     _medicalHistory = 'No Significant Medical History';
+    _manualMedicalHistoryController.clear();
     setState(() {});
   }
 
@@ -1087,6 +1135,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                     Expanded(
                       child: GestureDetector(
                         onTap: () => setState(() {
+                          if (_isRevisit) _dropAutofill();
                           _isRevisit = false;
                           _isAlreadyRegistered = false;
                           _suggestedOpNumber = null;
@@ -1371,7 +1420,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                           prefixIcon: Icon(Icons.phone_android, size: 20),
                           hintText: 'Enter 10-digit phone number',
                         ),
-                        validator: (v) => (v == null || v.trim().length < 10) ? 'Enter valid 10-digit phone' : null,
+                        validator: (v) => (v == null || v.replaceAll(RegExp(r'\D'), '').length < 10) ? 'Enter valid 10-digit phone' : null,
                         onChanged: _onPhoneChanged,
                       ),
                       const SizedBox(height: 14),

@@ -54,6 +54,10 @@ class VisitRecord {
             : ((invoiceId.trim().isEmpty && amount <= 0) ? 'Pending' : 'Completed'),
         customCharges = customCharges ?? [];
 
+  /// What was done at this visit. Notes holding only the patient's complaint are not a treatment.
+  String get treatmentText =>
+      treatment.isNotEmpty ? treatment : (notes.trim() != chiefComplaint.trim() ? notes : '');
+
   VisitRecord copyWith({
     String? visitId,
     String? date,

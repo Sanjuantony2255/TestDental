@@ -168,6 +168,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (printReportBtn) printReportBtn.addEventListener('click', () => window.print());
     if (exportCsvBtn) exportCsvBtn.addEventListener('click', exportTransactionsCsv);
 
+    // Only bills that really include a category count as a consultation, X-ray or pharmacy sale.
+    function countCategories(bucket, consult, xray, pharm) {
+        bucket.consultationCount = (bucket.consultationCount || 0) + (consult > 0 ? 1 : 0);
+        bucket.xrayCount = (bucket.xrayCount || 0) + (xray > 0 ? 1 : 0);
+        bucket.pharmacyCount = (bucket.pharmacyCount || 0) + (pharm > 0 ? 1 : 0);
+    }
+
     function computeAccountsFromInvoices(invoicesList) {
         const nowDate = new Date();
         const todayStr = C.localDateYmd(nowDate);
@@ -200,13 +207,9 @@ document.addEventListener('DOMContentLoaded', () => {
             allTime.xray += xray;
             allTime.pharmacy += pharm;
             allTime.count++;
+            countCategories(allTime, consult, xray, pharm);
 
-            const pmLow = pMode.toLowerCase();
-            if (pmLow.includes('upi') || pmLow.includes('online') || pmLow.includes('gpay')) paymentModes.UPI += tot;
-            else if (pmLow.includes('card')) paymentModes.Card += tot;
-            else if (pmLow.includes('pending')) paymentModes.Pending += tot;
-            else if (pmLow.includes('cash')) paymentModes.Cash += tot;
-            else paymentModes.Other += tot;
+            paymentModes[C.paymentGroup(pMode)] += tot;
 
             if (dateStr === todayStr) {
                 daily.total += tot;
@@ -214,6 +217,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 daily.xray += xray;
                 daily.pharmacy += pharm;
                 daily.count++;
+                countCategories(daily, consult, xray, pharm);
             }
             if (dateStr && dateStr >= mondayStr && dateStr <= todayStr) {
                 weekly.total += tot;
@@ -221,6 +225,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 weekly.xray += xray;
                 weekly.pharmacy += pharm;
                 weekly.count++;
+                countCategories(weekly, consult, xray, pharm);
             }
             if (dateStr && dateStr.startsWith(monthPrefix)) {
                 monthly.total += tot;
@@ -228,6 +233,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 monthly.xray += xray;
                 monthly.pharmacy += pharm;
                 monthly.count++;
+                countCategories(monthly, consult, xray, pharm);
             }
 
             transactions.push({
@@ -257,7 +263,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const role = (window.DentalPortal && window.DentalPortal.getRole)
             ? window.DentalPortal.getRole()
             : (sessionStorage.getItem('dental_user_role') || 'staff');
-        if (role === 'staff') {
+        if (role !== 'admin') {
             showLoader(false);
             return;
         }
@@ -328,7 +334,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const consult = activeMetrics.consultation || 0;
         const xray = activeMetrics.xray || 0;
         const pharm = activeMetrics.pharmacy || 0;
-        const count = activeMetrics.count || 0;
+        const consultCount = activeMetrics.consultationCount || 0;
+        const xrayCount = activeMetrics.xrayCount || 0;
+        const pharmCount = activeMetrics.pharmacyCount || 0;
 
         const consultPct = tot > 0 ? ((consult / tot) * 100).toFixed(1) : '0';
         const xrayPct = tot > 0 ? ((xray / tot) * 100).toFixed(1) : '0';
@@ -337,20 +345,20 @@ document.addEventListener('DOMContentLoaded', () => {
         catConsultationAmount.textContent = `₹${consult.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         catConsultationPercent.textContent = `${consultPct}%`;
         catConsultationBar.style.width = `${Math.min(100, consultPct)}%`;
-        catConsultationCount.textContent = count;
-        catConsultationAvg.textContent = `₹${count > 0 ? (consult / count).toFixed(2) : '0.00'}`;
+        catConsultationCount.textContent = consultCount;
+        catConsultationAvg.textContent = `₹${consultCount > 0 ? (consult / consultCount).toFixed(2) : '0.00'}`;
 
         catXrayAmount.textContent = `₹${xray.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         catXrayPercent.textContent = `${xrayPct}%`;
         catXrayBar.style.width = `${Math.min(100, xrayPct)}%`;
-        catXrayCount.textContent = count;
-        catXrayAvg.textContent = `₹${count > 0 ? (xray / count).toFixed(2) : '0.00'}`;
+        catXrayCount.textContent = xrayCount;
+        catXrayAvg.textContent = `₹${xrayCount > 0 ? (xray / xrayCount).toFixed(2) : '0.00'}`;
 
         catPharmacyAmount.textContent = `₹${pharm.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         catPharmacyPercent.textContent = `${pharmPct}%`;
         catPharmacyBar.style.width = `${Math.min(100, pharmPct)}%`;
-        catPharmacyCount.textContent = count;
-        catPharmacyAvg.textContent = `₹${count > 0 ? (pharm / count).toFixed(2) : '0.00'}`;
+        catPharmacyCount.textContent = pharmCount;
+        catPharmacyAvg.textContent = `₹${pharmCount > 0 ? (pharm / pharmCount).toFixed(2) : '0.00'}`;
     }
 
     function renderPaymentModes() {
@@ -370,20 +378,16 @@ document.addEventListener('DOMContentLoaded', () => {
             totalPaymentModeSum.textContent = `Total Received & Pending: ₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
 
-        let cCash = 0, cUpi = 0, cCard = 0, cPending = 0;
-        allLedgerTransactions.forEach(t => {
-            const m = (t.paymentMode || '').toLowerCase();
-            if (m.includes('upi') || m.includes('online') || m.includes('gpay')) cUpi++;
-            else if (m.includes('card')) cCard++;
-            else if (m.includes('pending')) cPending++;
-            else if (m.includes('cash')) cCash++;
-        });
+        const countIn = (group) => allLedgerTransactions.filter(t => C.paymentGroup(t.paymentMode) === group).length;
+        const cCash = countIn('Cash'), cUpi = countIn('UPI'), cCard = countIn('Card'), cPending = countIn('Pending');
 
         payCashCount.textContent = `${cCash} transaction${cCash === 1 ? '' : 's'}`;
         payUpiCount.textContent = `${cUpi} transaction${cUpi === 1 ? '' : 's'}`;
         payCardCount.textContent = `${cCard} transaction${cCard === 1 ? '' : 's'}`;
         payPendingCount.textContent = `${cPending} transaction${cPending === 1 ? '' : 's'}`;
     }
+
+    let visibleLedgerTransactions = []; // what the ledger shows now, and what the CSV exports
 
     function filterAndRenderLedger() {
         if (!ledgerTableBody) return;
@@ -402,10 +406,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (mode !== 'all') {
                 const tMode = (t.paymentMode || '').toLowerCase();
-                if (mode === 'cash' && !tMode.includes('cash')) return false;
-                if (mode === 'upi' && !tMode.includes('upi') && !tMode.includes('online')) return false;
-                if (mode === 'card' && !tMode.includes('card')) return false;
-                if (mode === 'pending' && !tMode.includes('pending')) return false;
+                if (['cash', 'upi', 'card', 'pending'].includes(mode) && C.paymentGroup(t.paymentMode).toLowerCase() !== mode) return false;
                 if (mode === 'custom') {
                     const customQ = (paymentFilterCustomInput ? paymentFilterCustomInput.value : '').trim().toLowerCase();
                     if (customQ && !tMode.includes(customQ)) return false;
@@ -421,6 +422,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             return true;
         });
+
+        visibleLedgerTransactions = filtered;
 
         if (filtered.length === 0) {
             ledgerTableBody.innerHTML = `
@@ -440,10 +443,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const tot = C.parseNum(t.totalAmount);
 
             let badgeStyle = 'background: #dcfce7; color: #15803d;';
-            const m = (t.paymentMode || '').toLowerCase();
-            if (m.includes('pending')) badgeStyle = 'background: #fee2e2; color: #b91c1c;';
-            else if (m.includes('upi')) badgeStyle = 'background: #e0f2fe; color: #0284c7;';
-            else if (m.includes('card')) badgeStyle = 'background: #f3e8ff; color: #7c3aed;';
+            const group = C.paymentGroup(t.paymentMode);
+            if (group === 'Pending') badgeStyle = 'background: #fee2e2; color: #b91c1c;';
+            else if (group === 'UPI') badgeStyle = 'background: #e0f2fe; color: #0284c7;';
+            else if (group === 'Card') badgeStyle = 'background: #f3e8ff; color: #7c3aed;';
 
             return `
                 <tr>
@@ -499,34 +502,31 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function exportTransactionsCsv() {
-        if (!allLedgerTransactions || allLedgerTransactions.length === 0) {
-            alert('No transaction records available to export.');
+        if (visibleLedgerTransactions.length === 0) {
+            alert('No transaction records available to export for the chosen filters.');
             return;
         }
-        const headers = ['Date', 'Invoice No', 'Patient Name', 'Phone', 'Doctor Consulted', 'Consultation Charge (INR)', 'X-Ray Charge (INR)', 'Pharmacy Charge (INR)', 'Total Amount (INR)', 'Payment Mode'];
-        const csvRows = [headers.join(',')];
-        allLedgerTransactions.forEach(t => {
-            const row = [
-                `"${(t.date || '').replace(/"/g, '""')}"`,
-                `"${(t.invoiceNo || '').replace(/"/g, '""')}"`,
-                `"${(t.fullName || t.patientName || '').replace(/"/g, '""')}"`,
-                `"${(t.phone || '').replace(/"/g, '""')}"`,
-                `"${(t.doctorConsulted || '').replace(/"/g, '""')}"`,
-                C.parseNum(t.consultationCharge).toFixed(2),
-                C.parseNum(t.xrayCharge).toFixed(2),
-                C.parseNum(t.pharmacyCharge).toFixed(2),
-                C.parseNum(t.totalAmount).toFixed(2),
-                `"${(t.paymentMode || '').replace(/"/g, '""')}"`
-            ];
-            csvRows.push(row.join(','));
-        });
-        const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvRows.join('\n'));
-        const a = document.createElement('a');
-        a.href = csvContent;
-        a.download = `DentalCare_Financial_Report_${C.localDateYmd()}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        const money = (v) => C.parseNum(v).toFixed(2);
+        const rows = visibleLedgerTransactions.map(t => [
+            t.dateStr || t.date || '',
+            t.invoiceNo || '',
+            t.fullName || t.patientName || '',
+            t.phone || '',
+            t.doctorConsulted || '',
+            t.treatment || '',
+            money(t.treatmentCharge),
+            money(t.consultationCharge),
+            money(t.xrayCharge),
+            money(t.pharmacyCharge),
+            money(t.totalAmount),
+            money(t.advancePayment),
+            money(t.balanceRemaining),
+            t.paymentMode || 'Cash'
+        ]);
+        C.downloadCsv(`DentalCare_Financial_Report_${C.localDateYmd()}.csv`, [
+            ['Date', 'Invoice No', 'Patient Name', 'Phone', 'Doctor Consulted', 'Treatment', 'Treatment Charge (INR)', 'Consultation Charge (INR)', 'X-Ray Charge (INR)', 'Pharmacy Charge (INR)', 'Total Amount (INR)', 'Advance Paid (INR)', 'Balance Remaining (INR)', 'Payment Mode'],
+            ...rows
+        ]);
     }
 
     function showLoader(show) {

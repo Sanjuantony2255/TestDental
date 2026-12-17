@@ -91,7 +91,7 @@ class _DoctorScreenState extends State<DoctorScreen> {
 
   bool _isRemovedStatus(String status) {
     final s = status.trim().toLowerCase();
-    return s == 'removed' || s == 'dismissed' || s == 'queue removed';
+    return s == 'removed' || s == 'dismissed' || s == 'queue removed' || s == 'cancelled';
   }
 
   _DoctorQueueBuildResult _buildQueueEntries() {
@@ -210,7 +210,7 @@ class _DoctorScreenState extends State<DoctorScreen> {
 
     return widget.storage.resolveInvoiceWithStoredData(
       Invoice(
-        id: invId.isNotEmpty ? invId : 'INV-${DateFormat('yyyyMMdd').format(DateTime.now())}',
+        id: invId.isNotEmpty ? invId : StorageService.unnumberedInvoiceId(entry.patient, entry.visit),
         patientName: entry.patient.name,
         phone: entry.patient.phone,
         doctor: entry.visit.doctor.isNotEmpty ? entry.visit.doctor : entry.patient.doctor,
@@ -221,7 +221,7 @@ class _DoctorScreenState extends State<DoctorScreen> {
         xrayCharge: entry.visit.xrayCharge,
         pharmacyCharge: entry.visit.pharmacyCharge,
         treatmentCharge: entry.visit.treatmentCharge,
-        treatment: entry.visit.treatment.isNotEmpty ? entry.visit.treatment : entry.visit.notes,
+        treatment: entry.visit.treatmentText,
         treatmentNos: entry.visit.treatmentNos,
         treatmentRate: entry.visit.treatmentRate,
         customCharges: entry.visit.customCharges,
@@ -1031,6 +1031,7 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
   String? _primaryProcedure;
   String _paymentMode = 'Cash';
   bool _saving = false;
+  String? _billError;
 
   @override
   void initState() {
@@ -1048,7 +1049,11 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
       }
     }
 
-    _complaintCtrl.text = v.chiefComplaint.isNotEmpty ? v.chiefComplaint : widget.patient.diseaseHistory;
+    _complaintCtrl.text = v.chiefComplaint.isNotEmpty
+        ? v.chiefComplaint
+        : (widget.patient.visits.length <= 1 && widget.patient.diseaseHistory != v.treatment
+            ? widget.patient.diseaseHistory
+            : '');
     _notesCtrl.text = inv?.notes.isNotEmpty == true ? inv!.notes : v.notes;
 
     final rawMed = widget.patient.medicalHistory.trim();
@@ -1065,20 +1070,8 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
 
     final initialTreatmentStr = inv?.treatment.isNotEmpty == true ? inv!.treatment : v.treatment;
     if (initialTreatmentStr.isNotEmpty) {
-      for (final part in initialTreatmentStr.split(',')) {
-        final trimmed = part.trim();
-        if (trimmed.isNotEmpty && !_selectedTreatments.contains(trimmed)) {
-          _selectedTreatments.add(trimmed);
-        }
-      }
-      if (_selectedTreatments.isNotEmpty) {
-        if (kDentalTreatments.contains(_selectedTreatments.first)) {
-          _primaryProcedure = _selectedTreatments.first;
-        } else {
-          _primaryProcedure = 'Other (Enter Manually)';
-          _manualTreatmentCtrl.text = _selectedTreatments.first;
-        }
-      }
+      _selectedTreatments.addAll(splitTreatments(initialTreatmentStr));
+      _primaryProcedure = _primaryFor(_selectedTreatments);
     }
 
     final consult = inv?.consultationCharge ?? v.consultationCharge;
@@ -1091,12 +1084,12 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
         : (trCharge > 0 ? trCharge / trNos : 0.0);
     final advance = inv?.advancePayment ?? v.advancePayment;
 
-    _consultCtrl.text = consult > 0 ? consult.toStringAsFixed(0) : '0';
-    _xrayCtrl.text = xray > 0 ? xray.toStringAsFixed(0) : '0';
-    _pharmacyCtrl.text = pharm > 0 ? pharm.toStringAsFixed(0) : '0';
+    _consultCtrl.text = _amountText(consult);
+    _xrayCtrl.text = _amountText(xray);
+    _pharmacyCtrl.text = _amountText(pharm);
     _treatmentNosCtrl.text = trNos.toString();
-    _treatmentRateCtrl.text = trRate > 0 ? trRate.toStringAsFixed(0) : '0';
-    _advanceCtrl.text = advance > 0 ? advance.toStringAsFixed(0) : '';
+    _treatmentRateCtrl.text = _amountText(trRate);
+    _advanceCtrl.text = advance > 0 ? _amountText(advance) : '';
 
     final mode = (inv?.paymentMode.isNotEmpty == true ? inv!.paymentMode : v.paymentMode).trim();
     if (['Cash', 'UPI / Online', 'Card', 'Pending'].contains(mode)) {
@@ -1108,7 +1101,7 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
 
     final customs = inv?.customCharges.isNotEmpty == true ? inv!.customCharges : v.customCharges;
     for (final c in customs) {
-      _customRows.add(_CustomChargeRowControllers(title: c.title, amount: c.amount.toStringAsFixed(0)));
+      _customRows.add(_CustomChargeRowControllers(title: c.title, amount: _amountText(c.amount)));
     }
   }
 
@@ -1133,7 +1126,39 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
     super.dispose();
   }
 
-  double _parseNum(TextEditingController c) => double.tryParse(c.text.trim()) ?? 0.0;
+  /// Whole rupees without decimals, paise kept when present, so editing a bill never rounds it.
+  static String _amountText(double v) =>
+      v <= 0 ? '0' : (v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2));
+
+  static String? _primaryFor(List<String> treatments) => treatments.isEmpty
+      ? null
+      : (kDentalTreatments.contains(treatments.first) ? treatments.first : 'Other (Enter Manually)');
+
+  double? _readNum(TextEditingController c) {
+    final text = c.text.replaceAll(RegExp(r'[,₹\s]'), '');
+    return text.isEmpty ? 0.0 : double.tryParse(text);
+  }
+
+  double _parseNum(TextEditingController c) => _readNum(c) ?? 0.0;
+
+  /// What is wrong with the entered bill, or null when it can be saved.
+  String? _findBillError() {
+    final amounts = [
+      _consultCtrl, _treatmentRateCtrl, _xrayCtrl, _pharmacyCtrl, _advanceCtrl,
+      ..._customRows.map((r) => r.amountCtrl),
+    ];
+    if (amounts.any((c) => _readNum(c) == null)) return 'One of the amounts is not a number.';
+    if (amounts.any((c) => _parseNum(c) < 0)) return 'Amounts cannot be negative.';
+    if ((int.tryParse(_treatmentNosCtrl.text.trim()) ?? 0) < 1) return 'Nos must be 1 or more.';
+    if (_totalAmount <= 0) return 'Enter at least one charge before generating the invoice.';
+    if (_parseNum(_advanceCtrl) > _totalAmount + 0.001) return 'The advance cannot be more than the total due.';
+    return null;
+  }
+
+  void _removeTreatment(String treatment) {
+    _selectedTreatments.remove(treatment);
+    if (_primaryProcedure == treatment) _primaryProcedure = _primaryFor(_selectedTreatments);
+  }
 
   int get _treatmentNos => (int.tryParse(_treatmentNosCtrl.text.trim()) ?? 1).clamp(1, 99);
 
@@ -1255,10 +1280,15 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
 
   Future<void> _generateInvoice() async {
     if (_saving) return;
-    setState(() => _saving = true);
+    final billError = _findBillError();
+    setState(() {
+      _billError = billError;
+      _saving = billError == null;
+    });
+    if (billError != null) return;
 
     final now = DateTime.now();
-    final existingId = widget.existingInvoice?.id.trim() ?? widget.visit.invoiceId.trim();
+    final existingId = widget.visit.invoiceId.trim();
     final invoiceId = !ApiService.isPlaceholderInvoiceId(existingId)
         ? existingId
         : widget.storage.newInvoiceId();
@@ -1283,8 +1313,12 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
         ? (_manualPaymentModeCtrl.text.trim().isNotEmpty ? _manualPaymentModeCtrl.text.trim() : 'Cash')
         : _paymentMode;
     final customItems = _customRows
-        .where((r) => r.titleCtrl.text.trim().isNotEmpty && _parseNum(r.amountCtrl) > 0)
-        .map((r) => CustomChargeItem(title: r.titleCtrl.text.trim(), amount: _parseNum(r.amountCtrl)))
+        .where((r) => _parseNum(r.amountCtrl) > 0)
+        .map((r) => CustomChargeItem(
+              // An unnamed charge is part of the total, so it must also be a line on the bill.
+              title: r.titleCtrl.text.trim().isNotEmpty ? r.titleCtrl.text.trim() : 'Additional Charge',
+              amount: _parseNum(r.amountCtrl),
+            ))
         .toList();
 
     final effectiveVisitDate = widget.visit.appointmentDate.trim().isNotEmpty
@@ -1313,51 +1347,16 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
       notes: _notesCtrl.text.trim(),
     );
 
-    final effectiveDoctor = _effectiveDoctor.isNotEmpty ? _effectiveDoctor : widget.patient.doctor;
-    final effectiveMedHistory = _effectiveMedicalHistory;
-    final effectiveAllergies = _drugAllergiesCtrl.text.trim();
-    final effectiveComplaint = _complaintCtrl.text.trim();
-    final updatedPatient = widget.patient.copyWith(
-      doctor: effectiveDoctor,
-      medicalHistory: effectiveMedHistory,
-      drugAllergies: effectiveAllergies,
-      diseaseHistory: effectiveComplaint.isNotEmpty ? effectiveComplaint : widget.patient.diseaseHistory,
-    );
-
-    final nextStatus = widget.visit.status == 'Completed' ? 'Completed' : 'Invoice Generated';
-    await widget.storage.saveInvoice(
+    await widget.storage.saveInvoiceAndSync(
       invoice,
       visitId: visitId,
-      visitStatus: nextStatus,
+      visitStatus: widget.visit.status == 'Completed' ? 'Completed' : 'Invoice Generated',
       visitIndex: widget.visitIndex,
       visitDate: effectiveVisitDate,
-      medicalHistory: effectiveMedHistory,
-      drugAllergies: effectiveAllergies,
-      chiefComplaint: effectiveComplaint,
+      medicalHistory: _effectiveMedicalHistory,
+      drugAllergies: _drugAllergiesCtrl.text.trim(),
+      chiefComplaint: _complaintCtrl.text.trim(),
     );
-
-    bool synced = false;
-    try {
-      final res = await ApiService.completePatientTreatmentOnline(
-        patient: updatedPatient,
-        invoice: invoice,
-        visitId: visitId,
-        visitStatus: nextStatus,
-        chiefComplaint: effectiveComplaint,
-      );
-      synced = res != null && res['status'] == 'success';
-    } catch (_) {}
-
-    if (!synced) {
-      await widget.storage.queuePendingRegistration(
-        updatedPatient,
-        invoice,
-        action: 'completePatientTreatment',
-        visitId: visitId,
-        visitStatus: nextStatus,
-        chiefComplaint: effectiveComplaint,
-      );
-    }
 
     if (!mounted) return;
     setState(() => _saving = false);
@@ -1605,7 +1604,7 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
                         if (on) {
                           _addTreatment(item);
                         } else {
-                          _selectedTreatments.remove(item);
+                          _removeTreatment(item);
                         }
                       });
                     },
@@ -1631,7 +1630,7 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
                               color: Color(0xFF0F766E),
                             ),
                           ),
-                          onDeleted: () => setState(() => _selectedTreatments.remove(t)),
+                          onDeleted: () => setState(() => _removeTreatment(t)),
                         ),
                       )
                       .toList(),
@@ -1639,6 +1638,7 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
               ],
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
+                key: ValueKey('primary_$_primaryProcedure'),
                 initialValue: _primaryProcedure,
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Primary Procedure (for Rate & Quantity)'),
@@ -1887,6 +1887,13 @@ class _DoctorTreatmentDialogState extends State<_DoctorTreatmentDialog> {
                   ],
                 ),
               ),
+              if (_billError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _billError!,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFB91C1C)),
+                ),
+              ],
               const SizedBox(height: 16),
               Wrap(
                 spacing: 10,

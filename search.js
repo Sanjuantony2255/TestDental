@@ -416,13 +416,21 @@ document.addEventListener('DOMContentLoaded', () => {
         const seenVisitKeys = new Set();
         const seenInvKeys = new Set();
 
+        // The same visit can arrive from the sheet, the search service and this device's cache.
         const addVisit = (v) => {
-            const k = `${C.cleanInvKey(v.invoiceNo)}_${v.timestamp}_${C.parseNum(v.totalAmount)}`;
-            if (!seenVisitKeys.has(k)) {
-                seenVisitKeys.add(k);
-                visits.push(v);
+            const keys = [];
+            if (v.visitId) keys.push(`vid_${v.visitId}`);
+            const invKey = C.cleanInvKey(v.invoiceNo);
+            if (isRealInvKey(invKey)) keys.push(`inv_${invKey}`);
+            if (keys.length === 0) {
+                keys.push(`${v.fullName}_${C.last10Digits(v.phone)}_${C.normalizeYmd(v.date || v.timestamp)}_${C.parseNum(v.totalAmount)}`);
             }
+            if (!keys.some(k => seenVisitKeys.has(k))) visits.push(v);
+            keys.forEach(k => seenVisitKeys.add(k));
         };
+        // Short text would match almost every bill number.
+        const matchesInvoiceNo = (key) => Boolean(isRealInvKey(key) && qCleanInv && qCleanInv.length >= 3 &&
+            (key.includes(qCleanInv) || (key.length >= 4 && qCleanInv.includes(key))));
 
         const addInv = (inv) => {
             const k = C.cleanInvKey(inv.invoiceNo || inv.id) || `${inv.patientName}_${inv.date}_${inv.totalAmount}`;
@@ -456,7 +464,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             (p.visits || []).forEach(v => {
                 const vInv = C.cleanInvKey(v.invoiceNo);
-                const invMatch = Boolean(vInv && qCleanInv && (vInv.includes(qCleanInv) || qCleanInv.includes(vInv)));
+                const invMatch = matchesInvoiceNo(vInv);
                 const docMatch = currentFilter === 'all' && (v.doctorConsulted || '').toLowerCase().includes(qLower);
                 if (patMatched || invMatch || docMatch) {
                     addVisit({
@@ -475,7 +483,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             (p.invoices || []).forEach(inv => {
                 const ik = C.cleanInvKey(inv.invoiceNo || inv.id);
-                const invMatch = Boolean(ik && qCleanInv && (ik.includes(qCleanInv) || qCleanInv.includes(ik)));
+                const invMatch = matchesInvoiceNo(ik);
                 if (patMatched || invMatch) {
                     addInv(inv);
                 }
@@ -490,7 +498,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             let matched = false;
             if (currentFilter === 'invoice') {
-                matched = Boolean(ik && qCleanInv && (ik.includes(qCleanInv) || qCleanInv.includes(ik)));
+                matched = matchesInvoiceNo(ik);
             } else if (currentFilter === 'name') {
                 matched = iName.includes(qLower);
             } else if (currentFilter === 'phone') {
@@ -498,7 +506,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else if (currentFilter === 'op') {
                 matched = matchesOpStr(iOp, qLower);
             } else {
-                matched = (ik && qCleanInv && (ik.includes(qCleanInv) || qCleanInv.includes(ik))) ||
+                matched = matchesInvoiceNo(ik) ||
                     iName.includes(qLower) ||
                     matchesOpStr(iOp, qLower) ||
                     (qDigits.length >= 3 && (iDigits.includes(qDigits) || (qDigits10.length >= 4 && iDigits.includes(qDigits10))));
@@ -670,6 +678,32 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function isRealInvKey(key) {
+        return Boolean(key && key !== 'sheet' && key !== 'inv-sheet');
+    }
+
+    /** One list of a patient's bills: recorded invoices plus billed visits that have no invoice record. */
+    function combinePatientBills(invoices, visits) {
+        const bills = [];
+        const seenKeys = new Set();
+        const add = (raw) => {
+            const norm = C.resolveInvoicePaymentDetails(raw, currentPatientProfile) || C.normalizeInvoiceRecord(raw, currentPatientProfile);
+            if (!norm) return;
+            const k = C.cleanInvKey(norm.invoiceNo);
+            if (isRealInvKey(k)) {
+                if (seenKeys.has(k)) return;
+                seenKeys.add(k);
+            } else if (bills.some(b => C.normalizeYmd(b.date || b.timestamp) === C.normalizeYmd(norm.date || norm.timestamp) &&
+                Math.abs(C.parseNum(b.totalAmount) - C.parseNum(norm.totalAmount)) < 0.5)) {
+                return;
+            }
+            bills.push(norm);
+        };
+        (invoices || []).forEach(add);
+        (visits || []).filter(v => C.parseNum(v.totalAmount) > 0).forEach(add);
+        return bills;
+    }
+
     // 8. Group Visits by Patient Identity
     function groupVisitsByPatient(visits, invoices) {
         const groups = [];
@@ -700,10 +734,13 @@ document.addEventListener('DOMContentLoaded', () => {
             else groups.push({ profile: { ...v }, visits: [v] });
         });
 
-        // If no visits but invoices exist, build group from invoices
-        if (groups.length === 0 && invoices.length > 0) {
-            groups.push({ profile: { ...invoices[0] }, visits: [] });
-        }
+        // Patients who only have an invoice still need their own entry
+        invoices.forEach(inv => {
+            const key = C.cleanInvKey(inv.invoiceNo);
+            const known = groups.some(grp => C.samePatientIdentity(grp.profile, inv) ||
+                (isRealInvKey(key) && grp.visits.some(v => C.cleanInvKey(v.invoiceNo) === key)));
+            if (!known) groups.push({ profile: { ...inv }, visits: [] });
+        });
         return groups;
     }
 
@@ -757,14 +794,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const ik = C.cleanInvKey(inv.invoiceNo);
             return ik && visits.some(v => C.cleanInvKey(v.invoiceNo) === ik);
         });
-        const effectiveInvoices = pInvs.length > 0 ? pInvs : allMatchedInvoices;
-
-        let totalBilledVal = 0;
-        if (visits.length > 0 && effectiveInvoices.length <= visits.length) {
-            visits.forEach(v => { totalBilledVal += C.parseNum(v.totalAmount); });
-        } else if (effectiveInvoices.length > 0) {
-            effectiveInvoices.forEach(i => { totalBilledVal += C.parseNum(i.totalAmount); });
-        }
+        const effectiveInvoices = combinePatientBills(pInvs, visits);
+        const totalBilledVal = C.roundMoney(effectiveInvoices.reduce((s, i) => s + C.parseNum(i.totalAmount), 0));
 
         const pName = latestInfo.fullName || latestInfo.patientName || 'Patient';
         const pGender = latestInfo.gender || 'Not Specified';
@@ -836,7 +867,7 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
         `;
 
-        renderInvoicesList(effectiveInvoices, visits);
+        renderInvoicesList(effectiveInvoices);
         renderVisitsTimeline(visits, latestInfo);
     }
 
@@ -909,7 +940,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="timeline-date">📅 ${C.escapeHtml(dateStr)}</div>
                 <div class="timeline-content">
                     <div class="visit-detail"><strong>Doctor Consulted:</strong> ${C.escapeHtml(C.cleanDoctor(visit.doctorConsulted)) || 'Not Specified'}</div>
-                    <div class="visit-detail"><strong>Medical History / Allergies:</strong> ${C.escapeHtml(visit.medicalHistory) || 'None reported'}</div>
+                    <div class="visit-detail"><strong>Medical History / Allergies:</strong> ${C.escapeHtml([visit.medicalHistory, visit.drugAllergies && visit.drugAllergies !== 'None' ? `Allergy: ${visit.drugAllergies}` : ''].filter(Boolean).join(' • ')) || 'None reported'}</div>
                     <div class="visit-detail"><strong>Treatment / Diseases:</strong> ${C.escapeHtml(visit.treatment || visit.diseaseHistory) || 'None reported'}</div>
                     ${visit.lastVisitDate ? `<div class="visit-detail"><strong>Previous Reported Visit:</strong> ${formatDate(visit.lastVisitDate)}</div>` : ''}
                     ${billingHtml}
@@ -951,27 +982,12 @@ document.addEventListener('DOMContentLoaded', () => {
         else showVisitInvoice(visit, latestProfile);
     }
 
-    function renderInvoicesList(invoices, visits) {
-        const allInvoices = [];
-        const seenKeys = new Set();
-
-        const pushInv = (inv) => {
-            const norm = C.resolveInvoicePaymentDetails(inv, currentPatientProfile) || C.normalizeInvoiceRecord(inv, currentPatientProfile);
-            if (!norm) return;
-            const k = C.cleanInvKey(norm.invoiceNo);
-            if (!k || !seenKeys.has(k)) {
-                if (k) seenKeys.add(k);
-                allInvoices.push(norm);
-            }
-        };
-
-        (invoices || []).forEach(pushInv);
-        (visits || []).forEach(v => {
-            const tot = C.parseNum(v.totalAmount);
-            if (tot > 0 || C.parseNum(v.consultationCharge) > 0 || (v.invoiceNo && v.invoiceNo !== 'INV-SHEET')) {
-                pushInv(v);
-            }
-        });
+    function renderInvoicesList(patientBills) {
+        const allInvoices = [...patientBills];
+        // A search by bill number shows only some of the bills, so take the first one from the full record.
+        const fullRecord = ((cloudSnapshot && cloudSnapshot.patients) || []).find(p => C.samePatientIdentity(p, currentPatientProfile));
+        const recordBills = (fullRecord && fullRecord.invoices && fullRecord.invoices.length) ? fullRecord.invoices : null;
+        const firstBillKey = recordBills ? C.cleanInvKey(recordBills[recordBills.length - 1].invoiceNo) : '';
 
         allInvoices.sort((a, b) => {
             const kA = C.sortableDateTimeKey(a.timestamp || a.date || '');
@@ -995,7 +1011,7 @@ document.addEventListener('DOMContentLoaded', () => {
         patientInvoicesList.innerHTML = `
             <div class="invoices-grid">
                 ${allInvoices.map((inv, idx) => {
-                    const isReg = (idx === allInvoices.length - 1);
+                    const isReg = firstBillKey ? C.cleanInvKey(inv.invoiceNo) === firstBillKey : (idx === allInvoices.length - 1);
                     const labelBadge = isReg
                         ? `<span style="background: #e0f2fe; color: #0369a1; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">📋 Registration Invoice</span>`
                         : `<span style="background: #f0fdf4; color: #15803d; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">🔄 Revisit Invoice</span>`;
@@ -1106,7 +1122,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function populateAndOpenViewModal(inv) {
         currentSelectedInvoice = C.renderInvoiceModalContent(inv, document);
-        C.upsertLocalInvoice(currentSelectedInvoice);
         if (invoiceModalOverlay) invoiceModalOverlay.classList.add('active');
     }
 
@@ -1190,7 +1205,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const src = visitOrInv || {};
 
         if (createInvTreatment) {
-            createInvTreatment.value = src.treatment || src.diseaseHistory || effectiveProfile.diseaseHistory || '';
+            createInvTreatment.value = src.treatment || '';
         }
         if (createInvTreatmentCharge) {
             createInvTreatmentCharge.value = (C.parseNum(src.treatmentCharge) > 0) ? C.parseNum(src.treatmentCharge) : '';
@@ -1263,7 +1278,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (createInvDisplayTotal) createInvDisplayTotal.textContent = tot.toFixed(2);
 
         const advRaw = createInvAdvancePayment ? createInvAdvancePayment.value.trim() : '';
-        const isPendingMode = Boolean(createInvPaymentMode && String(createInvPaymentMode.value).toLowerCase().includes('pending'));
+        // The mode may also be typed by hand, for example "Pending Payment".
+        const modeText = `${createInvPaymentMode?.value || ''} ${createInvPaymentMode?.value === 'Other' ? (createInvPaymentModeCustom?.value || '') : ''}`;
+        const isPendingMode = modeText.toLowerCase().includes('pending');
         const parsedAdv = C.roundMoney(Math.max(0, parseFloat(advRaw) || 0));
         let advAmt = 0;
         let balAmt = 0;
@@ -1275,7 +1292,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return { tot, advAmt, balAmt };
     }
 
-    [createInvTreatmentCharge, createInvConsultation, createInvXray, createInvPharmacy, createInvAdvancePayment].forEach(el => {
+    [createInvTreatmentCharge, createInvConsultation, createInvXray, createInvPharmacy, createInvAdvancePayment, createInvPaymentModeCustom].forEach(el => {
         if (el) el.addEventListener('input', calculateCreateInvTotal);
     });
     if (createInvPaymentMode && createInvPaymentModeCustomGroup) {
@@ -1307,8 +1324,30 @@ document.addEventListener('DOMContentLoaded', () => {
             ? (createInvPaymentModeCustom?.value || '').trim()
             : createInvPaymentMode?.value) || 'Cash';
 
+        if (total <= 0) {
+            showToast('Enter Charges', 'Please enter at least one charge before saving the invoice.', 'error');
+            return;
+        }
+        if (advAmt > total) {
+            showToast('Check Advance Payment', `Advance ₹${advAmt.toFixed(2)} is more than the total ₹${total.toFixed(2)}.`, 'error');
+            if (createInvAdvancePayment) createInvAdvancePayment.focus();
+            return;
+        }
+
         submitCreateInvBtn.disabled = true;
         createInvLoader.style.display = 'block';
+
+        try {
+            await saveCreatedInvoice();
+        } catch (err) {
+            console.error('Invoice save error:', err);
+            showToast('Could Not Save Invoice', err.message || 'Please try again.', 'error');
+        } finally {
+            submitCreateInvBtn.disabled = false;
+            createInvLoader.style.display = 'none';
+        }
+
+        async function saveCreatedInvoice() {
 
         const effectiveProfile = currentPatientProfile || {};
         const effectiveVisit = pendingInvoiceVisit || {};
@@ -1350,8 +1389,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (exIdx >= 0) cachedInvoicesList[exIdx] = savedInv;
         else cachedInvoicesList.unshift(savedInv);
 
-        if (pendingInvoiceVisit) {
-            Object.assign(pendingInvoiceVisit, {
+        // A bill made for a day with a waiting visit belongs to that visit, not to a second one.
+        const billedVisit = pendingInvoiceVisit || currentPatientVisits.find(v =>
+            C.parseNum(v.totalAmount) <= 0 && C.normalizeYmd(v.appointmentDate || v.date || v.timestamp) === invDate);
+        if (billedVisit) {
+            Object.assign(billedVisit, {
                 treatment,
                 treatmentCharge,
                 treatmentNos,
@@ -1390,9 +1432,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             showToast('Invoice Saved Locally ✓', `Invoice ${C.cleanBillNo(savedInv.invoiceNo)} generated & cached (${saveRes.warning || 'offline mode'}).`, 'info');
         }
-
-        submitCreateInvBtn.disabled = false;
-        createInvLoader.style.display = 'none';
+        }
     });
 
     // 10. Print, Download, WhatsApp & Full Records Print

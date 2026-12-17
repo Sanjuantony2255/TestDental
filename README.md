@@ -46,7 +46,7 @@ A responsive web application for patient registration, revisit consultations, bi
 2. **Billing & Invoices**: Consultation, X-Ray, pharmacy medicine charges, payment modes, and printable receipts.
 3. **Registered Patients Directory**: (`patients.html`): Filter by name, phone, doctor, or billing status.
 4. **Accounts & Revenue Dashboard**: (`accounts.html`): Daily, weekly, monthly, and lifetime collection analysis.
-5. **Pharmacy & Stock Management**: (`pharmacy.html`): Inventory management and alerts.
+5. **Pharmacy & Stock Management**: Inventory management and alerts (app only).
 6. **Appointments & Google Calendar Portal**: (`appointments.html`): View schedules and sync appointments.
 
 ---
@@ -102,7 +102,6 @@ DentalCareStore/
 ├── patients.html                  # Web Portal Patients Directory
 ├── search.html                    # Web Portal Search Records
 ├── accounts.html                  # Web Portal Accounts Dashboard
-├── pharmacy.html                  # Web Portal Pharmacy
 ├── Code.gs                        # Google Apps Script Backend
 └── README.md
 ```

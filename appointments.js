@@ -1,31 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
     const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyC1zFwfNFa8w-wLJGdEE9ladkNL2rZk-gIfx68CX76upxyQrI1Lar8Tb6BGEvLX4q0/exec';
 
-    // Sidebar Mobile Drawer Elements
-    const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
-    const sidebarCloseBtn = document.getElementById('sidebarCloseBtn');
-    const appSidebar = document.getElementById('appSidebar');
-    const sidebarOverlay = document.getElementById('sidebarOverlay');
-
-    if (sidebarToggleBtn && appSidebar) {
-        sidebarToggleBtn.addEventListener('click', () => {
-            appSidebar.classList.add('open');
-            if (sidebarOverlay) sidebarOverlay.classList.add('active');
-        });
-    }
-    if (sidebarCloseBtn && appSidebar) {
-        sidebarCloseBtn.addEventListener('click', () => {
-            appSidebar.classList.remove('open');
-            if (sidebarOverlay) sidebarOverlay.classList.remove('active');
-        });
-    }
-    if (sidebarOverlay && appSidebar) {
-        sidebarOverlay.addEventListener('click', () => {
-            appSidebar.classList.remove('open');
-            sidebarOverlay.classList.remove('active');
-        });
-    }
-
     // Tabs
     const tabBtns = document.querySelectorAll('.apt-tab-btn');
     const tabContents = document.querySelectorAll('.apt-tab-content');
@@ -94,7 +69,8 @@ document.addEventListener('DOMContentLoaded', () => {
         [...existingList, ...newList].forEach(item => {
             const p = normalizePatient(item);
             if (!p) return;
-            const key = (p.phone.replace(/\D/g, '') || p.name.toLowerCase());
+            // Family members often share one phone, so the name is part of the key.
+            const key = `${p.phone.replace(/\D/g, '').slice(-10)}|${p.name.toLowerCase().replace(/\s+/g, ' ')}`;
             if (!map.has(key) || (!map.get(key).opNumber && p.opNumber)) {
                 map.set(key, p);
             }
@@ -130,23 +106,28 @@ document.addEventListener('DOMContentLoaded', () => {
             if (json && json.status === 'success' && Array.isArray(json.data)) {
                 registeredPatients = mergePatients([], json.data);
                 try {
-                    localStorage.setItem('dental_cached_patients', JSON.stringify(registeredPatients.slice(0, 300)));
+                    localStorage.setItem('dental_cached_patients_directory', JSON.stringify(registeredPatients.slice(0, 300)));
                 } catch (e) {}
             }
         } catch (fetchErr) {
             console.warn('Background patient sync notice:', fetchErr);
         }
     }
-    loadRegisteredPatients();
+    const patientsLoaded = loadRegisteredPatients();
+
+    /** Wraps every match of `query` in <mark>, escaping the patient's text around it. */
+    function highlightMatch(text, query) {
+        return String(text || '').split(new RegExp(`(${escapeRegExp(query)})`, 'gi'))
+            .map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part))
+            .join('');
+    }
 
     // Select a registered patient and autofill form
     function selectRegisteredPatient(p) {
         if (!p) return;
         if (aptPatientName) aptPatientName.value = p.name;
         if (aptPhone) aptPhone.value = p.phone;
-        if (aptEmail && p.email && p.email.includes('@') && !aptEmail.value) {
-            aptEmail.value = p.email;
-        }
+        if (aptEmail) aptEmail.value = (p.email && p.email.includes('@')) ? p.email : '';
 
         // Try to match doctor if available
         if (p.doctor && aptDoctorSelect) {
@@ -162,9 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Auto-fill OP Number input
-        if (aptOpNumber && p.opNumber) {
-            aptOpNumber.value = p.opNumber;
-        }
+        if (aptOpNumber) aptOpNumber.value = p.opNumber || '';
 
         // Display recognized registered badge
         if (aptRegisteredBadge) {
@@ -212,9 +191,8 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        const regex = new RegExp(`(${escapeRegExp(q)})`, 'gi');
         aptNameDropdown.innerHTML = matches.map(p => {
-            const displayName = p.name ? p.name.replace(regex, '<mark>$1</mark>') : 'Unknown';
+            const displayName = p.name ? highlightMatch(p.name, q) : 'Unknown';
             const opHtml = p.opNumber ? `<span class="patient-suggest-op">${escapeHtml(p.opNumber)}</span>` : '';
             const docHtml = p.doctor ? `<span class="doc-doctor-pill" style="font-size:0.72rem; padding:2px 6px;">🩺 ${escapeHtml(p.doctor)}</span>` : '';
             return `
@@ -262,9 +240,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         aptPhoneDropdown.innerHTML = matches.map(p => {
-            const phoneStr = p.phone || '';
-            const regex = new RegExp(`(${escapeRegExp(qDigits)})`, 'g');
-            const displayPhone = phoneStr.replace(regex, '<mark>$1</mark>');
+            const displayPhone = highlightMatch(p.phone, qDigits);
             const opHtml = p.opNumber ? `<span class="patient-suggest-op">${escapeHtml(p.opNumber)}</span>` : '';
             const docHtml = p.doctor ? `<span class="doc-doctor-pill" style="font-size:0.72rem; padding:2px 6px;">🩺 ${escapeHtml(p.doctor)}</span>` : '';
             return `
@@ -564,7 +540,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Set today's date as default in inputs
     const todayStr = getLocalDateString(new Date());
     const tomorrowStr = getTomorrowDateString();
-    if (aptDateInput) aptDateInput.value = todayStr;
+    if (aptDateInput) {
+        aptDateInput.value = todayStr;
+        aptDateInput.min = todayStr;
+    }
     if (filterDateInput) filterDateInput.value = todayStr;
     if (rescheduleDate) rescheduleDate.min = todayStr;
     if (tomorrowDateDisplay) tomorrowDateDisplay.textContent = `Schedule for ${formatDisplayDate(tomorrowStr)}`;
@@ -580,8 +559,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const pPhone = (p.phone || '').toString().replace(/\D/g, '');
             const pName = (p.name || '').toString().toLowerCase().trim();
             const phoneMatch = cleanPhone.length >= 10 && pPhone.length >= 10 && pPhone.slice(-10) === cleanPhone.slice(-10);
-            const nameMatch = cleanName && pName && (cleanName === pName || pName.includes(cleanName) || cleanName.includes(pName));
-            return (phoneMatch && nameMatch) || (cleanPhone.length >= 10 && pPhone.endsWith(cleanPhone.slice(-10)));
+            // Phone alone is not enough: a relative's OP number must never be attached to this booking.
+            return phoneMatch && cleanName && cleanName.replace(/\s+/g, ' ') === pName.replace(/\s+/g, ' ');
         });
         return (match && match.opNumber) ? match.opNumber : '';
     }
@@ -622,14 +601,19 @@ document.addEventListener('DOMContentLoaded', () => {
         if (urlName && aptPatientName) aptPatientName.value = urlName;
         if (urlPhone && aptPhone) aptPhone.value = urlPhone;
         if (urlName || urlPhone) {
-            setTimeout(() => {
-                const match = registeredPatients.find(p => {
-                    const pPhone = (p.phone || '').replace(/\D/g, '');
-                    const qPhone = (urlPhone || '').replace(/\D/g, '');
-                    return (qPhone && pPhone === qPhone) || (urlName && (p.name || '').toLowerCase() === urlName.toLowerCase());
-                });
+            const fillFromUrl = () => {
+                const qPhone = (urlPhone || '').replace(/\D/g, '').slice(-10);
+                const qName = (urlName || '').trim().toLowerCase();
+                const stillSame = (aptPatientName.value.trim().toLowerCase() === qName) &&
+                    (aptPhone.value.replace(/\D/g, '').slice(-10) === qPhone);
+                if (!stillSame) return; // the user has already typed something else
+                const match = registeredPatients.find(p =>
+                    (!qPhone || (p.phone || '').replace(/\D/g, '').slice(-10) === qPhone) &&
+                    (!qName || (p.name || '').toLowerCase() === qName));
                 if (match) selectRegisteredPatient(match);
-            }, 300);
+            };
+            fillFromUrl();
+            patientsLoaded.then(fillFromUrl);
         }
     } catch (paramErr) {}
 
@@ -766,8 +750,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (syncCalMessage) {
                     syncCalMessage.innerHTML = `
                         <div style="font-size: 0.92rem; line-height: 1.5;">
-                            <strong>✓ Device Calendar Sync is Active!</strong><br>
-                            Appointments booked on this phone or computer automatically sync with whichever Google Calendar is active on this device.
+                            <strong>✓ Schedule refreshed.</strong><br>
+                            To add a booking to this device's own calendar, press Calendar or .ics on its card.
                             <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
                                 <a href="https://calendar.google.com/calendar/" target="_blank" rel="noopener noreferrer" class="mini-btn" style="background: #047857; color: white; padding: 6px 14px; border-radius: 6px; text-decoration: none; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
                                     <span>📅</span> Open This Device's Google Calendar
@@ -781,8 +765,8 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (syncErr) {
                 console.warn('Sync notice:', syncErr);
                 if (syncCalMessage) {
-                    syncCalMessage.innerHTML = '<strong>✓ Device Calendar Sync Active</strong> — Appointments sync directly with this phone/device connected Google Calendar.';
-                    syncCalMessage.className = 'form-message success';
+                    syncCalMessage.innerHTML = 'Could not refresh the schedule right now. Please check the internet connection.';
+                    syncCalMessage.className = 'form-message error';
                     syncCalMessage.style.display = 'block';
                 }
             } finally {
@@ -811,9 +795,27 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    function resetBookingForm() {
+        appointmentForm.reset();
+        if (aptDateInput) aptDateInput.value = todayStr;
+        if (aptTimeInput) aptTimeInput.value = '10:00';
+        if (aptDoctorInput) aptDoctorInput.value = '';
+        if (aptDoctorGroup) aptDoctorGroup.style.display = 'none';
+        if (aptQuickTreatments) aptQuickTreatments.querySelectorAll('.treatment-chip').forEach(c => c.classList.remove('active'));
+        if (aptRegisteredBadge) aptRegisteredBadge.style.display = 'none';
+        if (aptNameDropdown) aptNameDropdown.style.display = 'none';
+        if (aptPhoneDropdown) aptPhoneDropdown.style.display = 'none';
+    }
+
     // --- Tab 1: Book Appointment Handler ---
     appointmentForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+
+        if (aptPhone && aptPhone.value.replace(/\D/g, '').length < 10) {
+            showFormMessage('Please enter a valid 10-digit phone number.', 'error');
+            aptPhone.focus();
+            return;
+        }
 
         aptSubmitBtn.disabled = true;
         aptSubmitBtn.querySelector('.btn-text').style.display = 'none';
@@ -823,6 +825,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const formData = new FormData(appointmentForm);
         const data = Object.fromEntries(formData.entries());
         data.action = 'addAppointment';
+        delete data.syncDeviceGoogleCal;
 
         // Ensure doctor is clean
         if (!data.doctor && aptDoctorSelect && aptDoctorSelect.value && aptDoctorSelect.value !== 'Other') {
@@ -879,7 +882,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             <a href="${calUrl}" target="_blank" rel="noopener noreferrer" class="mini-btn" style="background: #047857; color: white; padding: 0.65rem 1.25rem; border-radius: 8px; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 2px 6px rgba(4,120,87,0.3);">
                                 <span>📅</span> Open in this Phone's Google Calendar
                             </a>
-                            <button type="button" class="mini-btn" onclick="window.downloadIcsCalendarFile(${JSON.stringify(data).replace(/"/g, '&quot;')})" style="background: #1e3a8a; color: white; padding: 0.65rem 1.25rem; border-radius: 8px; font-weight: 700; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 2px 6px rgba(30,58,138,0.3);">
+                            <button type="button" class="mini-btn" onclick="window.downloadIcsCalendarFile(${escapeHtml(JSON.stringify(data))})" style="background: #1e3a8a; color: white; padding: 0.65rem 1.25rem; border-radius: 8px; font-weight: 700; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 2px 6px rgba(30,58,138,0.3);">
                                 <span>📲</span> Add to Phone / Apple Calendar (.ics)
                             </button>
                         </div>
@@ -890,20 +893,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div>
                         <strong>✓ Appointment booked successfully!</strong><br>
                         Patient: <strong>${escapeHtml(data.patientName)}</strong> on <strong>${formatDisplayDate(data.date)}</strong> at <strong>${formatTime(data.time)}</strong>.
-                        ${shouldSyncDevice ? '<br><span style="color: #047857; font-weight: 600;">✓ Synced with this phone/device\'s connected Google Calendar with push notifications.</span>' : ''}
+                        ${shouldSyncDevice ? '<br><span style="color: #047857; font-weight: 600;">📅 Google Calendar opened in a new tab — press Save there to add it to this device\'s calendar.</span>' : ''}
                     </div>
                     ${syncActionHtml}
                 `, 'success');
 
-                appointmentForm.reset();
-                if (syncDeviceCb) syncDeviceCb.checked = true;
-                if (aptDateInput) aptDateInput.value = todayStr;
-                if (aptTimeInput) aptTimeInput.value = '10:00';
-                if (aptDoctorInput) aptDoctorInput.value = '';
-                if (aptQuickTreatments) aptQuickTreatments.querySelectorAll('.treatment-chip').forEach(c => c.classList.remove('active'));
-                if (aptRegisteredBadge) aptRegisteredBadge.style.display = 'none';
-                if (aptNameDropdown) aptNameDropdown.style.display = 'none';
-                if (aptPhoneDropdown) aptPhoneDropdown.style.display = 'none';
+                resetBookingForm();
 
                 // Refresh counts
                 fetchTodayAppointments();
@@ -914,7 +909,18 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } catch (error) {
             console.error('Booking error:', error);
-            showFormMessage('Error booking appointment: ' + (error.message || 'Please verify deployment permissions.'), 'error');
+            // fetch() rejects with a TypeError when there is no connection: keep the booking and send it later.
+            if (error instanceof TypeError && window.ClinicCore) {
+                window.ClinicCore.saveAppointmentOffline(data);
+                showFormMessage(`
+                    <strong>✓ Appointment saved on this device.</strong><br>
+                    No internet connection right now. The booking for <strong>${escapeHtml(data.patientName)}</strong> on
+                    <strong>${formatDisplayDate(data.date)}</strong> at <strong>${formatTime(data.time)}</strong> will be sent to Google Sheets when the connection is back.
+                `, 'success');
+                resetBookingForm();
+            } else {
+                showFormMessage('Error booking appointment: ' + escapeHtml(error.message || 'Please verify deployment permissions.'), 'error');
+            }
         } finally {
             aptSubmitBtn.disabled = false;
             aptSubmitBtn.querySelector('.btn-text').style.display = 'block';
@@ -928,9 +934,14 @@ document.addEventListener('DOMContentLoaded', () => {
         aptFormMessage.className = `form-message ${type}`;
         aptFormMessage.style.display = 'block';
         if (_aptFormMsgTimer) clearTimeout(_aptFormMsgTimer);
+        // Success messages carry the calendar buttons, so give time to use them.
         _aptFormMsgTimer = setTimeout(() => {
             if (aptFormMessage) aptFormMessage.style.display = 'none';
-        }, 4000);
+        }, type === 'success' ? 60000 : 6000);
+    }
+
+    function isCancelled(apt) {
+        return String(apt.status || '').toLowerCase() === 'cancelled';
     }
 
     // --- Tab 2: Fetch Today's Appointments ---
@@ -949,7 +960,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (result.status === 'success') {
                 const list = result.data || [];
-                if (todayBadge) todayBadge.textContent = list.length;
+                if (todayBadge) todayBadge.textContent = list.filter(a => !isCancelled(a)).length;
                 if (result.upcomingCount !== undefined && upcomingBadge) {
                     upcomingBadge.textContent = result.upcomingCount;
                 }
@@ -986,11 +997,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                tomorrowAppointmentsList = result.data || [];
+                const list = result.data || [];
+                // Reminders and the shared schedule go out to this list: leave out cancelled and finished bookings.
+                tomorrowAppointmentsList = list.filter(a => !isCancelled(a) && String(a.status || '').toLowerCase() !== 'completed');
                 if (tomorrowBadge) tomorrowBadge.textContent = tomorrowAppointmentsList.length;
                 if (tomorrowHeaderBadge) tomorrowHeaderBadge.textContent = tomorrowAppointmentsList.length;
                 if (tomorrowAppointmentsContainer) {
-                    renderAppointmentCards(tomorrowAppointmentsList, tomorrowAppointmentsContainer, `No appointments scheduled for tomorrow (${formatDisplayDate(tomorrowDate)}).`);
+                    renderAppointmentCards(list, tomorrowAppointmentsContainer, `No appointments scheduled for tomorrow (${formatDisplayDate(tomorrowDate)}).`);
                 }
             } else {
                 if (tomorrowAppointmentsContainer) {
@@ -1113,7 +1126,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const op = apt.opNumber || getPatientOp(apt);
                 const opLine = op ? ` (OP: ${op})` : '';
                 msg += `${idx + 1}. 👤 *${apt.patientName || apt.name || 'Patient'}*${opLine}\n`;
-                msg += `   ⏰ Time: ${apt.timeSlot || apt.time || 'Scheduled'}\n`;
+                msg += `   ⏰ Time: ${formatTime(apt.timeSlot || apt.time)}\n`;
                 msg += `   👨‍⚕️ Doctor: ${apt.doctor || 'Attending Doctor'}\n`;
                 if (apt.reason || apt.treatment) msg += `   🩺 Treatment: ${apt.reason || apt.treatment}\n`;
                 if (apt.phone) msg += `   📞 Phone: ${apt.phone}\n`;
@@ -1180,7 +1193,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = JSON.parse(text);
 
             if (result.status === 'success') {
-                const list = result.data || [];
+                const list = (result.data || []).filter(a => !isCancelled(a));
                 if (upcomingBadge) upcomingBadge.textContent = list.length;
                 if (result.todayCount !== undefined && todayBadge) {
                     todayBadge.textContent = result.todayCount;
@@ -1312,7 +1325,7 @@ document.addEventListener('DOMContentLoaded', () => {
         container.innerHTML = `
             <div style="display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem;">
                 ${appointments.map(apt => {
-                    const statusClass = (apt.status || 'Scheduled').toLowerCase();
+                    const statusClass = escapeHtml((apt.status || 'Scheduled').toLowerCase());
                     const patientOp = getPatientOp(apt);
                     const opBadge = patientOp ? `<span class="patient-suggest-op" style="font-size:0.75rem; padding: 2px 8px; border-radius: 6px; background: #ccfbf1; color: #0f766e; font-weight:700; border: 1px solid #99f6e4;">${escapeHtml(patientOp)}</span>` : '';
                     return `
@@ -1347,7 +1360,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 <a href="${generateGoogleCalendarLink(apt)}" target="_blank" rel="noopener noreferrer" class="mini-btn btn-cal-link" style="background: #ecfdf5; color: #047857; font-weight: 600;" title="Open in this Phone / Device Google Calendar">
                                     <span>📅</span> Calendar
                                 </a>
-                                <button type="button" class="mini-btn" onclick="window.downloadIcsCalendarFile(${JSON.stringify(apt).replace(/"/g, '&quot;')})" style="background: #eff6ff; color: #1e40af; border: none; cursor: pointer; font-weight: 600;" title="Download .ics Event to Phone / Apple Calendar">
+                                <button type="button" class="mini-btn" onclick="window.downloadIcsCalendarFile(${escapeHtml(JSON.stringify(apt))})" style="background: #eff6ff; color: #1e40af; border: none; cursor: pointer; font-weight: 600;" title="Download .ics Event to Phone / Apple Calendar">
                                     <span>📲</span> .ics
                                 </button>
                                 <button type="button" class="mini-btn btn-reschedule" 
@@ -1503,6 +1516,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (filterDateInput) filterDateInput.value = payload.newDate;
                         refreshCurrentTab();
                         fetchTodayAppointments();
+                        fetchTomorrowAppointments();
                         fetchUpcomingAppointments();
                         return;
                     }
@@ -1551,6 +1565,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 refreshCurrentTab();
                 // Refresh badges
                 fetchTodayAppointments();
+                fetchTomorrowAppointments();
                 fetchUpcomingAppointments();
             } else {
                 rescheduleMessage.textContent = result.message || 'Error rescheduling appointment.';
@@ -1573,9 +1588,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const activeTab = document.querySelector('.apt-tab-btn.active');
         if (activeTab) {
             const tabId = activeTab.getAttribute('data-tab');
-            if (tabId === 'todayTab') fetchTodayAppointments();
-            else if (tabId === 'upcomingTab') fetchUpcomingAppointments();
-            else if (tabId === 'datewiseTab') fetchDatewiseAppointments(filterDateInput.value);
+            if (tabId === 'datewiseTab') fetchDatewiseAppointments(filterDateInput.value);
             else if (tabId === 'historyTab') fetchAllAppointments(aptHistorySearchInput.value.trim());
         }
     }
@@ -1596,6 +1609,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (result.status === 'success') {
                 refreshCurrentTab();
                 fetchTodayAppointments();
+                fetchTomorrowAppointments();
                 fetchUpcomingAppointments();
             } else {
                 alert(result.message || 'Error updating status');
@@ -1645,8 +1659,12 @@ document.addEventListener('DOMContentLoaded', () => {
         return String(text).replace(/[&<>"']/g, m => map[m]);
     }
 
-    // Initial load: fetch today's, tomorrow's, and upcoming appointments
-    fetchTodayAppointments();
-    fetchTomorrowAppointments();
-    fetchUpcomingAppointments();
+    // Initial load: send anything saved offline first, then fetch today's, tomorrow's, and upcoming appointments
+    (window.ClinicCore ? window.ClinicCore.flushPendingRegistrations() : Promise.resolve())
+        .catch(() => {})
+        .then(() => {
+            fetchTodayAppointments();
+            fetchTomorrowAppointments();
+            fetchUpcomingAppointments();
+        });
 });
